@@ -97,6 +97,13 @@ public class RawTransaction {
 	}
 	
 	public String sign(ECKeyPair ecKeyPair) {
+		if (this.to != null && this.chainId != null
+				&& !BigInteger.valueOf(this.to.getNetworkId()).equals(this.chainId)) {
+			throw new IllegalArgumentException(
+					String.format("Recipient address networkId (%d) does not match transaction chainId (%s)",
+							this.to.getNetworkId(), this.chainId));
+		}
+
 		RlpType rlpTx = this.toRlp();
 		
 		byte[] encoded = RlpEncoder.encode(rlpTx);
