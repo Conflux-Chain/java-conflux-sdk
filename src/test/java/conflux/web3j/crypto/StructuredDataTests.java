@@ -11,6 +11,8 @@ import java.nio.file.Paths;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class StructuredDataTests {
     private static String jsonMessageString;
@@ -292,6 +294,81 @@ public class StructuredDataTests {
                     }
                 };
         assertEquals(dataEncoder.flattenMultidimensionalArray(testArrayData4), expectedFlatArray4);
+    }
+
+    @Test
+    public void testArrayElementEncodingThrowsOnInvalidItem() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + "\"Transfer\":[{\"name\":\"amounts\",\"type\":\"uint256[]\"}]"
+                + "},"
+                + "\"primaryType\":\"Transfer\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":{\"amounts\":[\"1\",\"2\",\"zz\"]}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        assertThrows(RuntimeException.class, encoder::hashStructuredData);
+    }
+
+    @Test
+    public void testNullFieldEncodedAsTypedZero() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + "\"Transfer\":[{\"name\":\"amount\",\"type\":\"uint256\"}]"
+                + "},"
+                + "\"primaryType\":\"Transfer\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":{\"amount\":null}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        @SuppressWarnings("unchecked")
+        byte[] encoded = encoder.encodeData("Transfer", (HashMap<String, Object>) encoder.jsonMessageObject.getMessage());
+        // 32 bytes typeHash + 32 bytes zero value
+        assertEquals(64, encoded.length);
+    }
+
+    @Test
+    public void testStringBytesAndBoolArraysNoCollision() throws IOException {
+        String base = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"items\",\"type\":\"%s\"}]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":{\"items\":%s}"
+                + "}";
+
+        byte[] strA = new StructuredDataEncoder(String.format(base, "string[]", "[\"ab\",\"c\"]")).hashStructuredData();
+        byte[] strB = new StructuredDataEncoder(String.format(base, "string[]", "[\"a\",\"bc\"]")).hashStructuredData();
+        assertNotEquals(Numeric.toHexString(strA), Numeric.toHexString(strB));
+
+        byte[] bytesA = new StructuredDataEncoder(String.format(base, "bytes[]", "[\"0x6162\",\"0x63\"]")).hashStructuredData();
+        byte[] bytesB = new StructuredDataEncoder(String.format(base, "bytes[]", "[\"0x61\",\"0x6263\"]")).hashStructuredData();
+        assertNotEquals(Numeric.toHexString(bytesA), Numeric.toHexString(bytesB));
+
+        byte[] boolTrue = new StructuredDataEncoder(String.format(base, "bool[]", "[true]")).hashStructuredData();
+        byte[] boolFalse = new StructuredDataEncoder(String.format(base, "bool[]", "[false]")).hashStructuredData();
+        byte[] boolEmpty = new StructuredDataEncoder(String.format(base, "bool[]", "[]")).hashStructuredData();
+        assertNotEquals(Numeric.toHexString(boolTrue), Numeric.toHexString(boolFalse));
+        assertNotEquals(Numeric.toHexString(boolFalse), Numeric.toHexString(boolEmpty));
+    }
+
+    @Test
+    public void testUnprefixedHexRejectedInAddressArray() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"addrs\",\"type\":\"address[]\"}]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":{\"addrs\":[\"a\"]}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        assertThrows(RuntimeException.class, encoder::hashStructuredData);
     }
 
 }

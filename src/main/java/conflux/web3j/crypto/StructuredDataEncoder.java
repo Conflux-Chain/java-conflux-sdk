@@ -217,16 +217,19 @@ public class StructuredDataEncoder {
         }
 
         private byte[] convertToEncodedItem(String baseType, Object data) {
+            if (data == null) {
+                throw new RuntimeException("Array element cannot be null for type " + baseType);
+            }
             byte[] hashBytes;
             try {
                 if (baseType.toLowerCase().startsWith("uint")
                         || baseType.toLowerCase().startsWith("int")) {
                     BigInteger value = convertToBigInt(data);
                     if (value.signum() >= 0) {
-                        hashBytes = Numeric.toBytesPadded(convertToBigInt(data), MAX_BYTE_LENGTH);
+                        hashBytes = Numeric.toBytesPadded(value, MAX_BYTE_LENGTH);
                     } else {
                         byte signPadding = (byte) 0xff;
-                        byte[] rawValue = convertToBigInt(data).toByteArray();
+                        byte[] rawValue = value.toByteArray();
                         hashBytes = new byte[MAX_BYTE_LENGTH];
                         for (int i = 0; i < hashBytes.length; i++) {
                             hashBytes[i] = signPadding;
@@ -238,18 +241,46 @@ public class StructuredDataEncoder {
                                 MAX_BYTE_LENGTH - rawValue.length,
                                 rawValue.length);
                     }
+                } else if (baseType.equals("bool")) {
+                    if (!(data instanceof Boolean)) {
+                        throw new RuntimeException("Invalid bool value: " + data);
+                    }
+                    hashBytes = Numeric.toBytesPadded(
+                            ((Boolean) data) ? BigInteger.ONE : BigInteger.ZERO,
+                            MAX_BYTE_LENGTH);
                 } else if (baseType.equals("string")) {
-                    hashBytes = ((String) data).getBytes();
+                    if (!(data instanceof String)) {
+                        throw new RuntimeException("Invalid string value: " + data);
+                    }
+                    hashBytes = Numeric.hexStringToByteArray(sha3String((String) data));
                 } else if (baseType.equals("bytes")) {
-                    hashBytes = Numeric.hexStringToByteArray((String) data);
+                    if (!(data instanceof String)) {
+                        throw new RuntimeException("Invalid bytes value: " + data);
+                    }
+                    hashBytes = sha3(Numeric.hexStringToByteArray((String) data));
+                } else if (bytesTypePattern.matcher(baseType).find()) {
+                    if (!(data instanceof String)) {
+                        throw new RuntimeException("Invalid " + baseType + " value: " + data);
+                    }
+                    byte[] raw = Numeric.hexStringToByteArray((String) data);
+                    int expectedLen = Integer.parseInt(baseType.substring(5));
+                    if (expectedLen < 1 || expectedLen > MAX_BYTE_LENGTH || raw.length > expectedLen) {
+                        throw new RuntimeException("Invalid " + baseType + " length: " + raw.length);
+                    }
+                    hashBytes = new byte[MAX_BYTE_LENGTH];
+                    System.arraycopy(raw, 0, hashBytes, 0, raw.length);
                 } else {
+                    if (!(data instanceof String)) {
+                        throw new RuntimeException("Invalid " + baseType + " value: " + data);
+                    }
                     byte[] b = convertArgToBytes((String) data);
                     BigInteger bi = new BigInteger(1, b);
-                    hashBytes = Numeric.toBytesPadded(bi, 32);
+                    hashBytes = Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
                 }
+            } catch (RuntimeException e) {
+                throw e;
             } catch (Exception e) {
-                e.printStackTrace();
-                hashBytes = new byte[0];
+                throw new RuntimeException("Failed to encode array item of type " + baseType, e);
             }
 
             return hashBytes;
@@ -298,7 +329,20 @@ public class StructuredDataEncoder {
             for (StructuredData.Entry field : types.get(primaryType)) {
                 Object value = data.get(field.getName());
 
-                if (value == null) continue;
+                if (value == null) {
+                    encTypes.add("bytes32");
+                    if (field.getType().equals("string")) {
+                        encValues.add(Numeric.hexStringToByteArray(sha3String("")));
+                    } else if (field.getType().equals("bytes")
+                            || arrayTypePattern.matcher(field.getType()).find()) {
+                        encValues.add(sha3(new byte[0]));
+                    } else if (types.containsKey(field.getType())) {
+                        encValues.add(sha3(encodeData(field.getType(), new HashMap<>())));
+                    } else {
+                        encValues.add(new byte[MAX_BYTE_LENGTH]);
+                    }
+                    continue;
+                }
 
                 if (field.getType().equals("string")) {
                     encTypes.add("bytes32");
@@ -501,15 +545,18 @@ public class StructuredDataEncoder {
         }
 
         private static byte[] convertArgToBytes(String inputValue) throws Exception {
-            String hexValue = inputValue;
-            if (!Numeric.containsHexPrefix(inputValue)) {
-                BigInteger value;
-                try {
-                    value = new BigInteger(inputValue);
-                } catch (NumberFormatException e) {
-                    value = new BigInteger(inputValue, 16);
+            if (inputValue == null) {
+                throw new IllegalArgumentException("Input value cannot be null");
+            }
+            String hexValue;
+            if (Numeric.containsHexPrefix(inputValue)) {
+                String clean = Numeric.cleanHexPrefix(inputValue);
+                if (!clean.matches("[0-9a-fA-F]*")) {
+                    throw new IllegalArgumentException("Invalid hex string: " + inputValue);
                 }
-
+                hexValue = inputValue;
+            } else {
+                BigInteger value = new BigInteger(inputValue);
                 hexValue = Numeric.toHexStringNoPrefix(value.toByteArray());
                 // fix sign condition
                 if (hexValue.length() > 64 && hexValue.startsWith("00")) {
