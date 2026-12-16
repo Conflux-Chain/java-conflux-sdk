@@ -80,5 +80,26 @@ public class AddressTests {
         Assertions.assertThrows(AddressException.class, () -> {
             Address.decode("cfx:0048g000000000000000000000000000087t3jt2fd");
         });
+        // Non-zero CIP-37 version byte (0x01) with valid checksum must be rejected
+        Assertions.assertThrows(AddressException.class, () -> {
+            Address.decode("cfx:aerc9abycue0hhzgyrr53m6cxedgccrmmy52rdapsg");
+        });
+        // Verbose address with mismatched type segment must be rejected
+        Assertions.assertThrows(AddressException.class, () -> {
+            Address.decode("CFX:TYPE.CONTRACT:AARC9ABYCUE0HHZGYRR53M6CXEDGCCRMMYYBJGH4XG");
+        });
+        // Malformed netXXX prefix must throw AddressException, not NumberFormatException
+        Assertions.assertThrows(AddressException.class, () -> {
+            new Address("netabc:aarc9abycue0hhzgyrr53m6cxedgccrmmyybjgh4xg");
+        });
+    }
+
+    @Test
+    @DisplayName("Address equals and hashCode consistency")
+    void addressEqualsHashCodeTest() {
+        Address a1 = new Address("cfx:aarc9abycue0hhzgyrr53m6cxedgccrmmyybjgh4xg");
+        Address a2 = new Address("0x1a2f80341409639ea6a35bbcab8299066109aa55", 1029);
+        assertEquals(a1, a2);
+        assertEquals(a1.hashCode(), a2.hashCode());
     }
 }
