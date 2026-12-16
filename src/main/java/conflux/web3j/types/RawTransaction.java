@@ -100,7 +100,13 @@ public class RawTransaction {
 		RlpType rlpTx = this.toRlp();
 		
 		byte[] encoded = RlpEncoder.encode(rlpTx);
-		Sign.SignatureData signature = Sign.signMessage(encoded, ecKeyPair);
+		byte[] signingPayload = encoded;
+		if (Objects.equals(this.type, RawTransaction.TYPE_1559)) {
+			signingPayload = concat(TYPE_1559_PREFIX, encoded);
+		} else if (Objects.equals(this.type, RawTransaction.TYPE_2930)) {
+			signingPayload = concat(TYPE_2930_PREFIX, encoded);
+		}
+		Sign.SignatureData signature = Sign.signMessage(signingPayload, ecKeyPair);
 		
 		int v = signature.getV()[0] - 27;
 		byte[] r = Bytes.trimLeadingZeroes(signature.getR());
@@ -152,20 +158,24 @@ public class RawTransaction {
 		if (Objects.equals(this.type, RawTransaction.TYPE_1559) || Objects.equals(this.type, RawTransaction.TYPE_2930)) {
 			List<RlpType> rlpAccessList = new ArrayList<>();
 
-			accessList.forEach(entry -> {
-				List<RlpType> rlpAccessListObject = new ArrayList<>();
-				// add address
-				rlpAccessListObject.add(RlpString.create(Numeric.hexStringToByteArray(entry.getAddress().getHexAddress())));
+			if (this.accessList != null) {
+				this.accessList.forEach(entry -> {
+					List<RlpType> rlpAccessListObject = new ArrayList<>();
+					// add address
+					rlpAccessListObject.add(RlpString.create(Numeric.hexStringToByteArray(entry.getAddress().getHexAddress())));
 
-				// add storage keys
-				List<RlpType> keyList = new ArrayList<>();
-				entry.getStorageKeys().forEach(key -> {
-					keyList.add(RlpString.create(Numeric.hexStringToByteArray(key)));
+					// add storage keys
+					List<RlpType> keyList = new ArrayList<>();
+					if (entry.getStorageKeys() != null) {
+						entry.getStorageKeys().forEach(key -> {
+							keyList.add(RlpString.create(Numeric.hexStringToByteArray(key)));
+						});
+					}
+					rlpAccessListObject.add(new RlpList(keyList));
+
+					rlpAccessList.add(new RlpList(rlpAccessListObject));
 				});
-				rlpAccessListObject.add(new RlpList(keyList));
-
-				rlpAccessList.add(new RlpList(rlpAccessListObject));
-			});
+			}
 
 			values.add(new RlpList(rlpAccessList));
 		}
