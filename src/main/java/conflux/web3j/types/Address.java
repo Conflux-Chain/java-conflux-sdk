@@ -156,11 +156,12 @@ public class Address {
             throw new AddressException("Invalid argument");
         }
         cfxAddress = cfxAddress.toLowerCase();
-        String[] parts = cfxAddress.split(DELIMITER);
-        if (parts.length < 2) {
-            throw new AddressException("Address should have at least two part");
+        String[] parts = cfxAddress.split(DELIMITER, -1);
+        if (parts.length != 2 && parts.length != 3) {
+            throw new AddressException("Address should have two or three parts");
         }
         String network = parts[0];
+        decodeNetId(network);
         String payloadWithSum = parts[parts.length-1];
         if (!ConfluxBase32.isValid(payloadWithSum)) {
             throw new AddressException("Input contain invalid base32 chars");
@@ -174,8 +175,17 @@ public class Address {
             throw new AddressException("Invalid checksum");
         }
         byte[] raw = ConfluxBase32.decode(payload);
-        String hexAddress = HEX_PREFIX + BaseEncoding.base16().encode(raw).substring(HEX_PREFIX_LEN);
-        return hexAddress.toLowerCase();
+        if (raw.length != HEX_BUFFER_LEN + 1 || raw[0] != VERSION_BYTE) {
+            throw new AddressException("Can not recognize version byte");
+        }
+        String hexAddress = (HEX_PREFIX + BaseEncoding.base16().encode(raw).substring(HEX_PREFIX_LEN)).toLowerCase();
+        if (parts.length == 3) {
+            String expectedType = "type." + addressType(hexAddress).getValue();
+            if (!parts[1].equals(expectedType)) {
+                throw new AddressException("Invalid address type segment");
+            }
+        }
+        return hexAddress;
     }
 
     public static boolean isValid(String cfxAddressStr) {
@@ -273,7 +283,16 @@ public class Address {
                 if(!prefix.startsWith(NETWORK_LOCAL_PREFIX)) {
                     throw new AddressException("netId prefix should be passed by 'cfx', 'cfxtest' or 'net[n]'");
                 }
-                int netId = Integer.parseInt(prefix.substring(3));
+                String netIdStr = prefix.substring(3);
+                if (!netIdStr.matches("[1-9]\\d*")) {
+                    throw new AddressException("Invalid netId prefix: " + prefix);
+                }
+                int netId;
+                try {
+                    netId = Integer.parseInt(netIdStr);
+                } catch (NumberFormatException e) {
+                    throw new AddressException("Invalid netId prefix: " + prefix);
+                }
                 if(netId == 1 || netId == 1029) {
                     throw new AddressException("net1 or net1029 are invalid");
                 }
@@ -337,6 +356,11 @@ public class Address {
     	Address other = (Address) obj;
     	
     	return this.address.equalsIgnoreCase(other.address);
+    }
+
+    @Override
+    public int hashCode() {
+        return this.address.toLowerCase().hashCode();
     }
     
 }
