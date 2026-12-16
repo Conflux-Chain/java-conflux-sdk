@@ -15,7 +15,12 @@ public class DepositInfo {
 
     public void setAmount(String amount) {this.amount = amount;}
 
-    public long getDepositTime() {return Long.valueOf(depositTime);}
+    public long getDepositTime() {
+        if (Numeric.containsHexPrefix(depositTime)) {
+            return Numeric.decodeQuantity(depositTime).longValue();
+        }
+        return Long.valueOf(depositTime);
+    }
 
     public void setDepositTime(String time) {this.depositTime = time;}
 
