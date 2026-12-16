@@ -1,10 +1,10 @@
 package conflux.web3j.crypto;
 
+import conflux.web3j.types.AddressType;
 import org.web3j.crypto.ECDSASignature;
 import org.web3j.crypto.ECKeyPair;
 import org.web3j.crypto.Hash;
 import org.web3j.crypto.Keys;
-import org.web3j.utils.Numeric;
 
 import java.math.BigInteger;
 
@@ -33,24 +33,30 @@ public class Sign {
     }
 
     public static String recoverSignature(SignatureData sd, byte[] data, String address) {
-        String addressRecovered = null;
+        if (sd == null || data == null || sd.getV() == null || sd.getV().length == 0) {
+            return null;
+        }
 
-        // Iterate for each possible key to recover
-        for (int i = 0; i < 4; i++) {
-            BigInteger publicKey =
-                    org.web3j.crypto.Sign.recoverFromSignature(
-                            (byte) i,
-                            new ECDSASignature(
-                                    new BigInteger(1, sd.getR()), new BigInteger(1, sd.getS())),
-                            data);
+        int v = new BigInteger(1, sd.getV()).intValue();
+        int recId = v >= 27 ? v - 27 : v;
+        if (recId < 0 || recId > 3) {
+            return null;
+        }
 
-            if (publicKey != null) {
-                addressRecovered =  Numeric.prependHexPrefix(Keys.getAddress(publicKey.toString()));
+        BigInteger publicKey =
+                org.web3j.crypto.Sign.recoverFromSignature(
+                        recId,
+                        new ECDSASignature(
+                                new BigInteger(1, sd.getR()), new BigInteger(1, sd.getS())),
+                        data);
 
-                if (addressRecovered.equals(address)) {
-                    break;
-                }
-            }
+        if (publicKey == null) {
+            return null;
+        }
+
+        String addressRecovered = AddressType.User.normalize(Keys.getAddress(publicKey));
+        if (address != null && !addressRecovered.equalsIgnoreCase(address)) {
+            return null;
         }
 
         return addressRecovered;

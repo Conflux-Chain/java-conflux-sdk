@@ -1,5 +1,6 @@
 package conflux.web3j.crypto;
 
+import conflux.web3j.types.AddressType;
 import org.junit.jupiter.api.Test;
 import org.web3j.crypto.*;
 import org.web3j.crypto.Sign;
@@ -9,14 +10,12 @@ import java.io.IOException;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ECRecoverTest {
     private String getAddress() {
-        return Numeric.prependHexPrefix(Keys.getAddress(getPubKey()));
-    }
-
-    private String getPubKey() {
-        return SampleKeys.KEY_PAIR.getPublicKey().toString();
+        return AddressType.User.normalize(Keys.getAddress(SampleKeys.KEY_PAIR.getPublicKey()));
     }
 
 
@@ -71,5 +70,18 @@ public class ECRecoverTest {
 
         String recoverAddress = conflux.web3j.crypto.Sign.recoverSignature(sign, dataEncoder.hashStructuredData(), getAddress());
         assertEquals(recoverAddress, getAddress());
+    }
+
+    @Test
+    public void testRecoverSignatureReturnsNullOnMismatchAndUsesCoreUserType() {
+        String message = "v0G9u7huK4mJb2K1";
+        byte[] msgHash = conflux.web3j.crypto.Sign.getConfluxMessageHash(message.getBytes());
+        Sign.SignatureData sign = conflux.web3j.crypto.Sign.signPrefixedMessage(message.getBytes(), SampleKeys.KEY_PAIR);
+
+        String expected = getAddress();
+        assertTrue(expected.startsWith("0x1"));
+        assertEquals(expected, conflux.web3j.crypto.Sign.recoverSignature(sign, msgHash, expected));
+        assertEquals(expected, conflux.web3j.crypto.Sign.recoverSignature(sign, msgHash, null));
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(sign, msgHash, "0x1000000000000000000000000000000000000001"));
     }
 }
