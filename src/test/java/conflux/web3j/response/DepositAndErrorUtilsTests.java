@@ -8,6 +8,7 @@ import org.web3j.protocol.core.Response.Error;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DepositAndErrorUtilsTests {
 
@@ -19,6 +20,9 @@ public class DepositAndErrorUtilsTests {
 
         info.setDepositTime("12345");
         assertEquals(12345L, info.getDepositTime());
+
+        info.setDepositTime("0x10000000000000000");
+        assertThrows(ArithmeticException.class, info::getDepositTime);
     }
 
     @Test
@@ -43,5 +47,16 @@ public class DepositAndErrorUtilsTests {
         JsonNode node = Utils.getObjectMapper().readTree(json);
         assertNotNull(node.get("className"));
         assertEquals("custom \"quoted\" value", node.get("className").asText());
+    }
+
+    @Test
+    public void testUtilsJsonStringifyGuardsAgainstReentrantToString() throws Exception {
+        AccountPendingInfo malformed = new AccountPendingInfo();
+        malformed.setPendingCount("not-a-hex-quantity");
+
+        String json = malformed.toString();
+        JsonNode node = Utils.getObjectMapper().readTree(json);
+        assertNotNull(node.get("className"));
+        assertEquals(AccountPendingInfo.class.getName(), node.get("className").asText());
     }
 }

@@ -17,7 +17,7 @@ public class DepositInfo {
 
     public long getDepositTime() {
         if (Numeric.containsHexPrefix(depositTime)) {
-            return Numeric.decodeQuantity(depositTime).longValue();
+            return Numeric.decodeQuantity(depositTime).longValueExact();
         }
         return Long.valueOf(depositTime);
     }
