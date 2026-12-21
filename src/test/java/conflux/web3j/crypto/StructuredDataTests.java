@@ -371,4 +371,65 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, encoder::hashStructuredData);
     }
 
+    // Expected hashes in the tests below were generated with the cip-23 JavaScript library (v0.2.0).
+    private static String hashMsg(String types, String message) throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + types
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":" + message
+                + "}";
+        return Numeric.toHexString(new StructuredDataEncoder(json).hashStructuredData());
+    }
+
+    private static String hashItems(String type, String items) throws IOException {
+        return hashMsg(
+                "\"Item\":[{\"name\":\"id\",\"type\":\"uint256\"}],"
+                        + "\"Msg\":[{\"name\":\"items\",\"type\":\"" + type + "\"}]",
+                "{\"items\":" + items + "}");
+    }
+
+    @Test
+    public void testNullStructInRecursiveType() throws IOException {
+        String types = "\"Msg\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"parent\",\"type\":\"Msg\"}]";
+        String expected = "0x169be0cb453fa64b64dbe3c42aed68c9a4f137655b1870e4760e85db5843e45b";
+        assertEquals(expected, hashMsg(types, "{\"name\":\"a\",\"parent\":null}"));
+        assertEquals(expected, hashMsg(types, "{\"name\":\"a\"}"));
+        assertEquals("0x293f047804dc170f33a872e1e41d31716c979642d148a35adbd84f40cee02991",
+                hashMsg(types, "{\"name\":\"a\",\"parent\":{\"name\":\"b\",\"parent\":null}}"));
+    }
+
+    @Test
+    public void testNestedArraysHashedPerDimension() throws IOException {
+        // Same elements, different shapes: must not collide
+        assertEquals("0x200c6850cf5b9efbb133bfb03b63ccdc3a04615dfe4ea4cfa60e5596369bb877",
+                hashItems("string[][]", "[[\"a\",\"b\"],[\"c\",\"d\"]]"));
+        assertEquals("0x45bf52480186eb3212494207b9212d0037c59ca44393f4faa980a7dd5dc993d5",
+                hashItems("string[][]", "[[\"a\",\"b\",\"c\",\"d\"]]"));
+
+        assertEquals("0x3add1f0aa1304edcbbce3f6a9a0b0049ac7d98595ad056c4209b9a726f3346e2",
+                hashItems("string[][]", "[[\"a\"],[\"b\",\"c\"]]"));
+        assertEquals("0xb0b2f298aa509a9793cf1a26f776f4e82a66ff353bb3cecc823c35d1150791ae",
+                hashItems("string[][]", "[]"));
+        assertEquals("0x11d75b04d8b8a6b1f6b42c075aec3479339a114120091cf365bf968f30e08808",
+                hashItems("Item[][]", "[[{\"id\":1}],[{\"id\":2},{\"id\":3}]]"));
+        // One-dimensional arrays are unaffected
+        assertEquals("0x91dc2f934b8684a728ccc3f73ee65925ef357378fd69a27d3f73c4cacd0ffabb",
+                hashItems("uint256[]", "[1,2,3]"));
+    }
+
+    @Test
+    public void testFixedArrayDimensions() throws IOException {
+        // uint256[2][3] is three arrays of two elements: the last bracket is the outermost dimension
+        assertEquals("0x933214c110fdce26fa7fd1ff82d57f0d6d9f9bd33140b5d5f2f2b7b00450592c",
+                hashItems("uint256[2][3]", "[[1,2],[3,4],[5,6]]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint256[2][3]", "[[1,2,3],[4,5,6]]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint256[2]", "[1,2,3]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint256[][]", "[1,2]"));
+        assertThrows(RuntimeException.class, () -> hashItems("Item[]", "[null]"));
+    }
+
 }

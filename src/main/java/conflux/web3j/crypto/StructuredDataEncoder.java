@@ -286,31 +286,45 @@ public class StructuredDataEncoder {
             return hashBytes;
         }
 
-        private List<Object> getArrayItems(StructuredData.Entry field, Object value) {
-            List<Integer> expectedDimensions = getArrayDimensionsFromDeclaration(field.getType());
-            // This function will itself give out errors in case
-            // that the data is not a proper array
-            List<Integer> dataDimensions = getArrayDimensionsFromData(value);
-
-            final String format =
-                    String.format(
-                            "Array Data %s has dimensions %s, " + "but expected dimensions are %s",
-                            value.toString(), dataDimensions.toString(), expectedDimensions.toString());
-            if (expectedDimensions.size() != dataDimensions.size()) {
-                // Ex: Expected a 3d array, but got only a 2d array
-                throw new RuntimeException(format);
+        /**
+         * Encode an array as the keccak256 hash of its concatenated element encodings. The last pair of
+         * brackets is the outermost dimension, and every nested array is hashed on its own, so that
+         * differently shaped arrays never share an encoding.
+         */
+        @SuppressWarnings("unchecked")
+        private byte[] encodeArray(String arrayType, Object value) {
+            if (!(value instanceof List)) {
+                throw new RuntimeException("Invalid " + arrayType + " value: " + value);
             }
-            for (int i = 0; i < expectedDimensions.size(); i++) {
-                if (expectedDimensions.get(i) == -1) {
-                    // Skip empty or dynamically declared dimensions
-                    continue;
-                }
-                if (!expectedDimensions.get(i).equals(dataDimensions.get(i))) {
-                    throw new RuntimeException(format);
-                }
+            List<Object> items = (List<Object>) value;
+
+            int bracketIndex = arrayType.lastIndexOf('[');
+            String elementType = arrayType.substring(0, bracketIndex);
+            String declaredLength = arrayType.substring(bracketIndex + 1, arrayType.length() - 1);
+            if (!declaredLength.isEmpty() && Integer.parseInt(declaredLength) != items.size()) {
+                throw new RuntimeException(
+                        String.format(
+                                "Array data for %s has length %d, but expected length is %s",
+                                arrayType, items.size(), declaredLength));
             }
 
-            return flattenMultidimensionalArray(value);
+            ByteArrayOutputStream encodedItems = new ByteArrayOutputStream();
+            for (Object item : items) {
+                if (item == null) {
+                    throw new RuntimeException("Array element cannot be null for type " + elementType);
+                }
+                byte[] encodedItem;
+                if (arrayTypePattern.matcher(elementType).find()) {
+                    encodedItem = encodeArray(elementType, item);
+                } else if (jsonMessageObject.getTypes().containsKey(elementType)) {
+                    encodedItem = sha3(encodeData(elementType, (HashMap<String, Object>) item));
+                } else {
+                    encodedItem = convertToEncodedItem(elementType, item);
+                }
+                encodedItems.write(encodedItem, 0, encodedItem.length);
+            }
+
+            return sha3(encodedItems.toByteArray());
         }
 
         @SuppressWarnings("unchecked")
@@ -336,9 +350,9 @@ public class StructuredDataEncoder {
                     } else if (field.getType().equals("bytes")
                             || arrayTypePattern.matcher(field.getType()).find()) {
                         encValues.add(sha3(new byte[0]));
-                    } else if (types.containsKey(field.getType())) {
-                        encValues.add(sha3(encodeData(field.getType(), new HashMap<>())));
                     } else {
+                        // Atomic types and structs. A null struct is 32 zero bytes rather than the hash
+                        // of an empty struct, which would never terminate for self-referencing types.
                         encValues.add(new byte[MAX_BYTE_LENGTH]);
                     }
                     continue;
@@ -361,33 +375,7 @@ public class StructuredDataEncoder {
                     encTypes.add(field.getType());
                     encValues.add(Numeric.hexStringToByteArray((String) value));
                 } else if (arrayTypePattern.matcher(field.getType()).find()) {
-                    String baseTypeName = field.getType().substring(0, field.getType().indexOf('['));
-                    List<Object> arrayItems = getArrayItems(field, value);
-                    ByteArrayOutputStream concatenatedArrayEncodingBuffer = new ByteArrayOutputStream();
-
-                    for (Object arrayItem : arrayItems) {
-                        byte[] arrayItemEncoding;
-                        if (types.containsKey(baseTypeName)) {
-                            arrayItemEncoding =
-                                    sha3(
-                                            encodeData(
-                                                    baseTypeName,
-                                                    (HashMap<String, Object>)
-                                                            arrayItem)); // need to hash each user type
-                            // before adding
-                        } else {
-                            arrayItemEncoding =
-                                    convertToEncodedItem(
-                                            baseTypeName,
-                                            arrayItem); // add raw item, packed to 32 bytes
-                        }
-
-                        concatenatedArrayEncodingBuffer.write(
-                                arrayItemEncoding, 0, arrayItemEncoding.length);
-                    }
-
-                    byte[] concatenatedArrayEncodings = concatenatedArrayEncodingBuffer.toByteArray();
-                    byte[] hashedValue = sha3(concatenatedArrayEncodings);
+                    byte[] hashedValue = encodeArray(field.getType(), value);
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
                 } else if (field.getType().startsWith("uint") || field.getType().startsWith("int")) {
