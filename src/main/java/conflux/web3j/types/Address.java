@@ -1,6 +1,7 @@
 package conflux.web3j.types;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 import com.fasterxml.jackson.annotation.JsonValue;
 import com.google.common.io.BaseEncoding;
@@ -41,7 +42,7 @@ public class Address {
         this.address = Address.encode(addressBuffer, netId);
         this.addressType = Address.addressType(addressBuffer);
         this.netId = netId;
-        this.hexAddress = "0x" + BaseEncoding.base16().encode(addressBuffer).toLowerCase();
+        this.hexAddress = "0x" + BaseEncoding.base16().encode(addressBuffer).toLowerCase(Locale.ROOT);
     }
     
     public static Address decodeABI(String encoded, int netId) {
@@ -117,7 +118,7 @@ public class Address {
     private static final String HEX_PREFIX = "0X";
     private static final String DELIMITER = ":";
     private static final byte[] CHECKSUM_TEMPLATE = new byte[8];
-//    private static final long NET_ID_LIMIT = 4294967295L;  // 0xFFFFFFFF
+    private static final long NET_ID_LIMIT = 0xFFFFFFFFL;  // 4294967295L
     private static final int CFX_ADDRESS_CHAR_LENGTH = 42;
 
     public static String encode(byte[] hexBuf, int netId) throws AddressException {
@@ -148,20 +149,20 @@ public class Address {
         }
         String[] parts = shortAddress.split(DELIMITER);
         String typeStr = "type." + addressType(hexString);
-        return String.join(DELIMITER, parts[0], typeStr , parts[1]).toUpperCase();
+        return String.join(DELIMITER, parts[0], typeStr , parts[1]).toUpperCase(Locale.ROOT);
     }
 
     public static String decode(String cfxAddress) throws AddressException {
         if(cfxAddress == null || !haveNetworkPrefix(cfxAddress)) {
             throw new AddressException("Invalid argument");
         }
-        cfxAddress = cfxAddress.toLowerCase();
+        cfxAddress = cfxAddress.toLowerCase(Locale.ROOT);
         String[] parts = cfxAddress.split(DELIMITER, -1);
         if (parts.length != 2 && parts.length != 3) {
             throw new AddressException("Address should have two or three parts");
         }
         String network = parts[0];
-        decodeNetId(network);
+        decodeNetIdAsLong(network);
         String payloadWithSum = parts[parts.length-1];
         if (!ConfluxBase32.isValid(payloadWithSum)) {
             throw new AddressException("Input contain invalid base32 chars");
@@ -178,7 +179,7 @@ public class Address {
         if (raw.length != HEX_BUFFER_LEN + 1 || raw[0] != VERSION_BYTE) {
             throw new AddressException("Can not recognize version byte");
         }
-        String hexAddress = (HEX_PREFIX + BaseEncoding.base16().encode(raw).substring(HEX_PREFIX_LEN)).toLowerCase();
+        String hexAddress = (HEX_PREFIX + BaseEncoding.base16().encode(raw).substring(HEX_PREFIX_LEN)).toLowerCase(Locale.ROOT);
         if (parts.length == 3) {
             String expectedType = "type." + addressType(hexAddress).getValue();
             if (!parts[1].equals(expectedType)) {
@@ -198,7 +199,7 @@ public class Address {
     }
 
     public static boolean haveNetworkPrefix(String cfxAddressStr) {
-        cfxAddressStr = cfxAddressStr.toLowerCase();
+        cfxAddressStr = cfxAddressStr.toLowerCase(Locale.ROOT);
         return cfxAddressStr.startsWith(NETWORK_MAIN) || cfxAddressStr.startsWith(NETWORK_TEST) || cfxAddressStr.startsWith(NETWORK_LOCAL_PREFIX);
     }
 
@@ -231,7 +232,7 @@ public class Address {
 //    }
 
     private static byte[] addressBufferFromHex(String hexAddress) throws AddressException {
-        hexAddress = hexAddress.toUpperCase();
+        hexAddress = hexAddress.toUpperCase(Locale.ROOT);
         if (hexAddress.startsWith(HEX_PREFIX)) {
             hexAddress = hexAddress.substring(HEX_PREFIX_LEN);
         }
@@ -272,32 +273,43 @@ public class Address {
         }
     }
 
-    private static int decodeNetId(String prefix) throws AddressException {
-        prefix = prefix.toLowerCase();
+    private static long decodeNetIdAsLong(String prefix) throws AddressException {
+        prefix = prefix.toLowerCase(Locale.ROOT);
         switch (prefix) {
             case NETWORK_MAIN:
                 return NETWORK_ID_MAINNET;
             case NETWORK_TEST:
                 return NETWORK_ID_TESTNET;
             default:
-                if(!prefix.startsWith(NETWORK_LOCAL_PREFIX)) {
+                if (!prefix.startsWith(NETWORK_LOCAL_PREFIX)) {
                     throw new AddressException("netId prefix should be passed by 'cfx', 'cfxtest' or 'net[n]'");
                 }
                 String netIdStr = prefix.substring(3);
                 if (!netIdStr.matches("[1-9]\\d*")) {
                     throw new AddressException("Invalid netId prefix: " + prefix);
                 }
-                int netId;
+                long netId;
                 try {
-                    netId = Integer.parseInt(netIdStr);
+                    netId = Long.parseLong(netIdStr);
                 } catch (NumberFormatException e) {
                     throw new AddressException("Invalid netId prefix: " + prefix);
                 }
-                if(netId == 1 || netId == 1029) {
+                if (netId > NET_ID_LIMIT) {
+                    throw new AddressException("Invalid netId prefix: " + prefix);
+                }
+                if (netId == 1L || netId == 1029L) {
                     throw new AddressException("net1 or net1029 are invalid");
                 }
                 return netId;
         }
+    }
+
+    private static int decodeNetId(String prefix) throws AddressException {
+        long netId = decodeNetIdAsLong(prefix);
+        if (netId > Integer.MAX_VALUE) {
+            throw new AddressException("netId exceeds signed 32-bit int range: " + prefix);
+        }
+        return (int) netId;
     }
 
     private static AddressType addressType(String hexAddress) throws AddressException {
