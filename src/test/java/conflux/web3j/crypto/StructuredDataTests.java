@@ -669,6 +669,43 @@ public class StructuredDataTests {
     }
 
     @Test
+    public void testDynamicInputBudgetPreventsDuplicateStringAmplification() throws IOException {
+        String fields = repeat("{\"name\":\"s\",\"type\":\"string\"},", 999) + "{\"name\":\"s\",\"type\":\"string\"}";
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[" + fields + "]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\"},"
+                + "\"message\":{}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("s", repeat("a", 100_000));
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", msg)));
+    }
+
+    @Test
+    public void testHugeDecimalAddressRejectedQuickly() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"addrs\",\"type\":\"address[]\"}]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\"},"
+                + "\"message\":{\"addrs\":[]}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("addrs", Collections.singletonList("1" + repeat("0", 500_000)));
+        assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", msg)));
+    }
+
+    @Test
     public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
         int depth = 3000;
         String manyDims = "uint8" + repeat("[]", depth);
