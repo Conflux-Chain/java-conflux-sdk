@@ -24,7 +24,7 @@ public class PoSEconomics {
     }
 
     public void setLastDistributeBlock(String lastDistributeBlock) {
-        this.distributablePosInterest = lastDistributeBlock;
+        this.lastDistributeBlock = lastDistributeBlock;
     }
 
     public BigInteger getTotalPosStakingTokens() {
@@ -32,6 +32,6 @@ public class PoSEconomics {
     }
 
     public void setTotalPosStakingTokens(String totalPosStakingTokens) {
-        this.distributablePosInterest = totalPosStakingTokens;
+        this.totalPosStakingTokens = totalPosStakingTokens;
     }
 }
