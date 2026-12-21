@@ -9,7 +9,7 @@ public enum SendTransactionError {
 	TxPoolFull(null, "txpool is full", "Transaction Pool is full"),
 	
 	InvalidEpochHeight("transaction epoch height"),
-	InvalidChainId("transaction chain_id"),
+	InvalidChainId(null, "transaction chain_id", "ChainIdMismatch"),
 	InvalidGasLimitExceedsMax("transaction gas", "exceeds the maximum value"),
 	InvalidGasLimitLessThanIntrinsic("transaction gas", "less than intrinsic gas"),
 	InvalidGasPriceTooSmall("transaction gas price", "less than the minimum value"),
@@ -69,6 +69,12 @@ public enum SendTransactionError {
 				if (error.matches(data)) {
 					return error;
 				}
+			}
+		}
+
+		for (SendTransactionError error : SendTransactionError.values()) {
+			if (error.matches(message)) {
+				return error;
 			}
 		}
 		
