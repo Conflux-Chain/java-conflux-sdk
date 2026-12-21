@@ -35,6 +35,8 @@ public class StructuredDataEncoder {
 
         private static final Pattern BYTES_TYPE_PATTERN = Pattern.compile("^bytes\\d+$");
         private static final Pattern INTEGER_TYPE_PATTERN = Pattern.compile("^(u?)int(\\d*)$");
+        private static final int MAX_ENCODED_WORDS = 2_000_000;
+        private static final byte[] ZERO_WORD = new byte[MAX_BYTE_LENGTH];
 
         // The types are fixed once the message is parsed, so each type hash is computed only once
         private final Map<String, List<StructuredData.Entry>> typesSnapshot;
@@ -95,8 +97,13 @@ public class StructuredDataEncoder {
                     if (firstDigit < '1' || firstDigit > '9') {
                         return false;
                     }
+                    long dim = firstDigit - '0';
                     i++;
                     while (i < len && type.charAt(i) >= '0' && type.charAt(i) <= '9') {
+                        dim = dim * 10 + (type.charAt(i) - '0');
+                        if (dim > Integer.MAX_VALUE) {
+                            return false;
+                        }
                         i++;
                     }
                 }
@@ -440,19 +447,27 @@ public class StructuredDataEncoder {
             return items;
         }
 
+        private static void consumeEncodedWords(int[] remainingWords, int count) {
+            if (count > remainingWords[0]) {
+                throw new RuntimeException("Structured data exceeds maximum encoded size");
+            }
+            remainingWords[0] -= count;
+        }
+
         /**
          * Encode an array as the keccak256 hash of its concatenated element encodings. The last pair of
          * brackets is the outermost dimension, and every nested array is hashed on its own, so that
          * differently shaped arrays never share an encoding.
          */
         @SuppressWarnings("unchecked")
-        private byte[] encodeArray(String arrayType, Object value) {
+        private byte[] encodeArray(String arrayType, Object value, int[] remainingWords) {
             int bracketPos = arrayType.indexOf('[');
             String baseType = arrayType.substring(0, bracketPos);
             List<Integer> dimensions = getArrayDimensionsFromDeclaration(arrayType);
             int outerDimIndex = dimensions.size() - 1;
 
             List<Object> rootItems = asValidatedArrayList(arrayType, dimensions.get(outerDimIndex), value);
+            consumeEncodedWords(remainingWords, rootItems.size());
             Deque<ArrayFrame> stack = new ArrayDeque<>();
             stack.push(new ArrayFrame(outerDimIndex, rootItems));
 
@@ -477,37 +492,49 @@ public class StructuredDataEncoder {
                     int childDimIndex = frame.dimIndex - 1;
                     List<Object> childItems =
                             asValidatedArrayList(arrayType, dimensions.get(childDimIndex), item);
+                    consumeEncodedWords(remainingWords, childItems.size());
                     stack.push(new ArrayFrame(childDimIndex, childItems));
                 } else {
                     byte[] encodedItem =
                             typesSnapshot.containsKey(baseType)
-                                    ? sha3(encodeData(baseType, (HashMap<String, Object>) item))
+                                    ? sha3(encodeData(baseType, (HashMap<String, Object>) item, remainingWords))
                                     : convertToEncodedItem(baseType, item);
                     frame.encodedItems.write(encodedItem, 0, encodedItem.length);
                 }
             }
         }
 
-        @SuppressWarnings("unchecked")
         public byte[] encodeData(String primaryType, HashMap<String, Object> data)
                 throws RuntimeException {
-            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
+            return encodeData(primaryType, data, new int[] {MAX_ENCODED_WORDS});
+        }
 
-            List<String> encTypes = new ArrayList<>();
-            List<Object> encValues = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        private byte[] encodeData(
+                String primaryType, HashMap<String, Object> data, int[] remainingWords)
+                throws RuntimeException {
+            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
+            List<StructuredData.Entry> fields = types.get(primaryType);
+            if (fields == null) {
+                throw new RuntimeException("Unknown struct type: " + primaryType);
+            }
+            consumeEncodedWords(remainingWords, 1 + fields.size());
+
+            List<String> encTypes = new ArrayList<>(1 + fields.size());
+            List<Object> encValues = new ArrayList<>(1 + fields.size());
 
             // Add typehash
             encTypes.add("bytes32");
             encValues.add(typeHash(primaryType));
 
             // Add field contents
-            for (StructuredData.Entry field : types.get(primaryType)) {
+            for (StructuredData.Entry field : fields) {
                 Object value = data.get(field.getName());
 
                 if (value == null) {
                     // A missing field of any type is 32 zero bytes, as in the cip-23 JavaScript library
                     encTypes.add("bytes32");
-                    encValues.add(new byte[MAX_BYTE_LENGTH]);
+                    encValues.add(ZERO_WORD);
                     continue;
                 }
 
@@ -521,14 +548,14 @@ public class StructuredDataEncoder {
                 } else if (types.containsKey(field.getType())) {
                     // User Defined Type
                     byte[] hashedValue =
-                            sha3(encodeData(field.getType(), (HashMap<String, Object>) value));
+                            sha3(encodeData(field.getType(), (HashMap<String, Object>) value, remainingWords));
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
                 } else if (BYTES_TYPE_PATTERN.matcher(field.getType()).matches()) {
                     encTypes.add(field.getType());
                     encValues.add(parseHexBytes((String) value));
                 } else if (isArrayType(field.getType())) {
-                    byte[] hashedValue = encodeArray(field.getType(), value);
+                    byte[] hashedValue = encodeArray(field.getType(), value, remainingWords);
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
                 } else if (field.getType().startsWith("uint") || field.getType().startsWith("int")) {
@@ -611,8 +638,18 @@ public class StructuredDataEncoder {
             return sha3(encodeData(primaryType, data));
         }
 
-        @SuppressWarnings("unchecked")
         public byte[] hashDomain() throws RuntimeException {
+            return hashDomain(new int[] {MAX_ENCODED_WORDS});
+        }
+
+        @SuppressWarnings("unchecked")
+        private byte[] hashDomain(int[] remainingWords) throws RuntimeException {
+            if (!typesSnapshot.containsKey("CIP23Domain")) {
+                throw new RuntimeException("CIP23Domain type is not defined in types");
+            }
+            if (jsonMessageObject.getDomain() == null) {
+                throw new RuntimeException("Domain object is missing");
+            }
             ObjectMapper oMapper = new ObjectMapper();
             HashMap<String, Object> data =
                     oMapper.convertValue(jsonMessageObject.getDomain(), HashMap.class);
@@ -634,7 +671,7 @@ public class StructuredDataEncoder {
             if (data.get("salt") == null) {
                 data.remove("salt");
             }
-            return sha3(encodeData("CIP23Domain", data));
+            return sha3(encodeData("CIP23Domain", data, remainingWords));
         }
 
         private static boolean isReservedPrimitiveType(String name) {
@@ -653,6 +690,12 @@ public class StructuredDataEncoder {
             if (primaryType == null || types == null || !types.containsKey(primaryType)) {
                 throw new RuntimeException(
                         String.format("Primary type %s is not defined in types", primaryType));
+            }
+            if (!types.containsKey("CIP23Domain")) {
+                throw new RuntimeException("CIP23Domain type is not defined in types");
+            }
+            if (jsonMessageObject.getDomain() == null) {
+                throw new RuntimeException("Domain object is missing");
             }
             for (String structName : types.keySet()) {
                 // Struct names are part of the hashed type string, so anything but a plain identifier
@@ -716,13 +759,16 @@ public class StructuredDataEncoder {
             byte[] prefix = messagePrefix.getBytes();
             baos.write(prefix, 0, prefix.length);
 
-            byte[] domainHash = hashDomain();
+            int[] remainingWords = new int[] {MAX_ENCODED_WORDS};
+            byte[] domainHash = hashDomain(remainingWords);
             baos.write(domainHash, 0, domainHash.length);
 
             byte[] dataHash =
-                    hashMessage(
-                            jsonMessageObject.getPrimaryType(),
-                            (HashMap<String, Object>) jsonMessageObject.getMessage());
+                    sha3(
+                            encodeData(
+                                    jsonMessageObject.getPrimaryType(),
+                                    (HashMap<String, Object>) jsonMessageObject.getMessage(),
+                                    remainingWords));
             baos.write(dataHash, 0, dataHash.length);
 
             return baos.toByteArray();

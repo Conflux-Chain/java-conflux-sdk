@@ -570,6 +570,42 @@ public class StructuredDataTests {
     }
 
     @Test
+    public void testOverflowingFixedArrayDimensionRejectedInSchema() {
+        assertThrows(RuntimeException.class, () -> hashMsg(
+                "\"Msg\":[{\"name\":\"items\",\"type\":\"uint8[2147483648]\"}]",
+                "{}"));
+    }
+
+    @Test
+    public void testDomainValidationAndEmptyDomainType() throws IOException {
+        // Missing CIP23Domain type
+        String missingDomainType = "{\"types\":{\"Msg\":[{\"name\":\"x\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{},\"message\":{\"x\":1}}";
+        RuntimeException e1 = assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(missingDomainType));
+        assertEquals("CIP23Domain type is not defined in types", e1.getMessage());
+
+        // Missing domain object
+        String missingDomainObj = "{\"types\":{\"CIP23Domain\":[],\"Msg\":[{\"name\":\"x\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"Msg\",\"message\":{\"x\":1}}";
+        RuntimeException e2 = assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(missingDomainObj));
+        assertEquals("Domain object is missing", e2.getMessage());
+
+        // Empty CIP23Domain declaration with empty domain object is valid
+        String emptyDomain = "{\"types\":{\"CIP23Domain\":[],\"Msg\":[{\"name\":\"x\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{},\"message\":{\"x\":1}}";
+        assertEquals(32, new StructuredDataEncoder(emptyDomain).hashStructuredData().length);
+    }
+
+    @Test
+    public void testEncodedWordBudgetPreventsZeroFillAmplification() {
+        String fields = repeat("{\"name\":\"f\",\"type\":\"uint8\"},", 4999) + "{\"name\":\"g\",\"type\":\"uint8\"}";
+        String types = "\"Msg\":[{\"name\":\"items\",\"type\":\"Big[]\"}],\"Big\":[" + fields + "]";
+        String message = "{\"items\":[" + repeat("{},", 999) + "{}]}";
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> hashMsg(types, message)));
+    }
+
+    @Test
     public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
         int depth = 3000;
         String manyDims = "uint8" + repeat("[]", depth);
