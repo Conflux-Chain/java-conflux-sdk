@@ -336,89 +336,80 @@ public class StructuredDataEncoder {
         }
 
         private byte[] convertToEncodedItem(String baseType, Object data) {
-            byte[] hashBytes;
-            try {
-                if (baseType.toLowerCase().startsWith("uint")
-                        || baseType.toLowerCase().startsWith("int")) {
-                    BigInteger value = convertToBigInt(data);
-                    checkIntegerRange(baseType, value);
-                    if (value.signum() >= 0) {
-                        hashBytes = Numeric.toBytesPadded(value, MAX_BYTE_LENGTH);
-                    } else {
-                        byte signPadding = (byte) 0xff;
-                        byte[] rawValue = value.toByteArray();
-                        hashBytes = new byte[MAX_BYTE_LENGTH];
-                        for (int i = 0; i < hashBytes.length; i++) {
-                            hashBytes[i] = signPadding;
-                        }
-                        System.arraycopy(
-                                rawValue,
-                                0,
-                                hashBytes,
-                                MAX_BYTE_LENGTH - rawValue.length,
-                                rawValue.length);
-                    }
-                } else if (baseType.equals("bool")) {
-                    if (!(data instanceof Boolean)) {
-                        throw new RuntimeException("Invalid bool value: " + data);
-                    }
-                    hashBytes = Numeric.toBytesPadded(
-                            ((Boolean) data) ? BigInteger.ONE : BigInteger.ZERO,
-                            MAX_BYTE_LENGTH);
-                } else if (baseType.equals("string")) {
-                    if (!(data instanceof String)) {
-                        throw new RuntimeException("Invalid string value: " + data);
-                    }
-                    hashBytes = Numeric.hexStringToByteArray(sha3String((String) data));
-                } else if (baseType.equals("bytes")) {
-                    if (!(data instanceof String)) {
-                        throw new RuntimeException("Invalid bytes value: " + data);
-                    }
-                    hashBytes = sha3(parseHexBytes((String) data));
-                } else if (BYTES_TYPE_PATTERN.matcher(baseType).matches()) {
-                    if (!(data instanceof String)) {
-                        throw new RuntimeException("Invalid " + baseType + " value: " + data);
-                    }
-                    byte[] raw = parseHexBytes((String) data);
-                    int expectedLen = parseFixedBytesLength(baseType);
-                    if (raw.length != expectedLen) {
-                        throw new RuntimeException("Invalid " + baseType + " length: " + raw.length);
-                    }
-                    hashBytes = new byte[MAX_BYTE_LENGTH];
-                    System.arraycopy(raw, 0, hashBytes, 0, raw.length);
-                } else if (baseType.equals("address")) {
-                    if (!(data instanceof String)) {
-                        throw new RuntimeException("Invalid address value: " + data);
-                    }
-                    String str = (String) data;
-                    BigInteger bi;
-                    if (Numeric.containsHexPrefix(str)) {
-                        String clean = Numeric.cleanHexPrefix(str);
-                        if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
-                            throw new IllegalArgumentException("Invalid address hex string: " + str);
-                        }
-                        bi = new BigInteger(clean, 16);
-                    } else if (str.matches("[0-9]+")) {
-                        bi = new BigInteger(str);
-                    } else if (str.matches("[0-9a-fA-F]{40}")) {
-                        bi = new BigInteger(str, 16);
-                    } else {
-                        throw new IllegalArgumentException("Invalid address value: " + str);
-                    }
-                    if (bi.signum() < 0 || bi.bitLength() > 160) {
-                        throw new RuntimeException("Address value out of 160-bit range: " + str);
-                    }
-                    hashBytes = Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
-                } else {
-                    throw new RuntimeException("Unsupported array base type: " + baseType);
+            if (baseType.startsWith("uint") || baseType.startsWith("int")) {
+                BigInteger value = convertToBigInt(data);
+                checkIntegerRange(baseType, value);
+                if (value.signum() >= 0) {
+                    return Numeric.toBytesPadded(value, MAX_BYTE_LENGTH);
                 }
-            } catch (RuntimeException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to encode array item of type " + baseType, e);
+                byte signPadding = (byte) 0xff;
+                byte[] rawValue = value.toByteArray();
+                byte[] hashBytes = new byte[MAX_BYTE_LENGTH];
+                for (int i = 0; i < hashBytes.length; i++) {
+                    hashBytes[i] = signPadding;
+                }
+                System.arraycopy(
+                        rawValue,
+                        0,
+                        hashBytes,
+                        MAX_BYTE_LENGTH - rawValue.length,
+                        rawValue.length);
+                return hashBytes;
+            } else if (baseType.equals("bool")) {
+                if (!(data instanceof Boolean)) {
+                    throw new RuntimeException("Invalid bool value: " + data);
+                }
+                return Numeric.toBytesPadded(
+                        ((Boolean) data) ? BigInteger.ONE : BigInteger.ZERO,
+                        MAX_BYTE_LENGTH);
+            } else if (baseType.equals("string")) {
+                if (!(data instanceof String)) {
+                    throw new RuntimeException("Invalid string value: " + data);
+                }
+                return Numeric.hexStringToByteArray(sha3String((String) data));
+            } else if (baseType.equals("bytes")) {
+                if (!(data instanceof String)) {
+                    throw new RuntimeException("Invalid bytes value: " + data);
+                }
+                return sha3(parseHexBytes((String) data));
+            } else if (BYTES_TYPE_PATTERN.matcher(baseType).matches()) {
+                if (!(data instanceof String)) {
+                    throw new RuntimeException("Invalid " + baseType + " value: " + data);
+                }
+                byte[] raw = parseHexBytes((String) data);
+                int expectedLen = parseFixedBytesLength(baseType);
+                if (raw.length != expectedLen) {
+                    throw new RuntimeException("Invalid " + baseType + " length: " + raw.length);
+                }
+                byte[] hashBytes = new byte[MAX_BYTE_LENGTH];
+                System.arraycopy(raw, 0, hashBytes, 0, raw.length);
+                return hashBytes;
+            } else if (baseType.equals("address")) {
+                if (!(data instanceof String)) {
+                    throw new RuntimeException("Invalid address value: " + data);
+                }
+                String str = (String) data;
+                BigInteger bi;
+                if (Numeric.containsHexPrefix(str)) {
+                    String clean = Numeric.cleanHexPrefix(str);
+                    if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                        throw new IllegalArgumentException("Invalid address hex string: " + str);
+                    }
+                    bi = new BigInteger(clean, 16);
+                } else if (str.matches("[0-9a-fA-F]{40}")) {
+                    bi = new BigInteger(str, 16);
+                } else if (str.matches("[0-9]+")) {
+                    bi = new BigInteger(str);
+                } else {
+                    throw new IllegalArgumentException("Invalid address value: " + str);
+                }
+                if (bi.signum() < 0 || bi.bitLength() > 160) {
+                    throw new RuntimeException("Address value out of 160-bit range: " + str);
+                }
+                return Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
+            } else {
+                throw new RuntimeException("Unsupported array base type: " + baseType);
             }
-
-            return hashBytes;
         }
 
         private static final class ArrayFrame {

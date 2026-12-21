@@ -544,10 +544,13 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x10000000000000000000000000000000000000000\"]"));
         String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"" + twoTo160 + "\"]"));
-        // Valid 160-bit prefixed hex, unprefixed 40-char hex, and decimal values succeed
+        // Valid 160-bit prefixed hex, unprefixed 40-char hex (including digit-only), and decimal values succeed
         assertEquals(
                 hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\"]"),
                 hashItems("address[]", "[\"1a2f80341409639ea6a35bbcab8299066109aa55\"]"));
+        assertEquals(
+                hashItems("address[]", "[\"0x0000000000000000000000000000000000000010\"]"),
+                hashItems("address[]", "[\"0000000000000000000000000000000000000010\"]"));
         hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\",\"0\"]");
         String maxAddr = BigInteger.ONE.shiftLeft(160).subtract(BigInteger.ONE).toString();
         hashItems("address[]", "[\"" + maxAddr + "\"]");
