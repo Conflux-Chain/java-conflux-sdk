@@ -26,8 +26,20 @@ public class TupleDecoder {
 			throw new RuntimeException("invalid offset: " + offset);
 		}
 		
-		int length = decoder.nextUint256().intValueExact();
-		int tupleLen = decoder.encoded.length() / length;
+		BigInteger declaredLength = decoder.nextUint256();
+		if (declaredLength.signum() == 0) {
+			return new TupleDecoder[0];
+		}
+		
+		// The length comes from untrusted data: every tuple takes at least one word, so check
+		// it against the data that is really there before allocating anything.
+		int remaining = decoder.encoded.length();
+		if (declaredLength.compareTo(BigInteger.valueOf(remaining / MAX_BYTE_LENGTH_FOR_HEX_STRING)) > 0) {
+			throw new RuntimeException("the length of encoded data is not enough");
+		}
+		
+		int length = declaredLength.intValueExact();
+		int tupleLen = remaining / length;
 		TupleDecoder[] tuples = new TupleDecoder[length];
 		
 		for (int i = 0; i < length; i++) {

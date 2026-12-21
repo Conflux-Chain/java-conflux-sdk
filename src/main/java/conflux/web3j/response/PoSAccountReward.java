@@ -23,7 +23,7 @@ public class PoSAccountReward {
         return powAddress;
     }
 
-    public void setPowAddress(String posAddress) {
+    public void setPowAddress(String powAddress) {
         this.powAddress = powAddress;
     }
 

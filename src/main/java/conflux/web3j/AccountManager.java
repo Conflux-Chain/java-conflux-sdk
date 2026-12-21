@@ -63,11 +63,24 @@ public class AccountManager {
 	 */
 	public AccountManager(String dir, int networkId) throws IOException {
 		Path p = Paths.get(dir).normalize();
-		Files.createDirectories(p);
+		createOwnerOnlyDirectories(p);
 		this.dir = p.toString();
 		this.dirPath = p;
 		this.networkId = networkId;
 		this.unlocked = new ConcurrentHashMap<String, UnlockedItem>();
+	}
+	
+	/**
+	 * Create missing directories with access for the owner only. An existing directory keeps its permissions.
+	 */
+	private static void createOwnerOnlyDirectories(Path path) throws IOException {
+		try {
+			Files.createDirectories(path, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+					java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+		} catch (UnsupportedOperationException e) {
+			// not a POSIX file system
+			Files.createDirectories(path);
+		}
 	}
 	
 	/**
