@@ -47,6 +47,7 @@ public class StructuredDataEncoder {
         private static final class EncodeBudget {
             int remainingWords = MAX_ENCODED_WORDS;
             long remainingInputBytes = MAX_DYNAMIC_INPUT_BYTES;
+            final Set<String> chargedTypes = new HashSet<>();
 
             void consumeWords(int count) {
                 if (count > remainingWords) {
@@ -60,6 +61,16 @@ public class StructuredDataEncoder {
                     throw new RuntimeException("Structured data exceeds maximum dynamic input size");
                 }
                 remainingInputBytes -= count;
+            }
+        }
+
+        private static final class CachedTypeHash {
+            final byte[] hash;
+            final long encodedTypeLength;
+
+            CachedTypeHash(byte[] hash, long encodedTypeLength) {
+                this.hash = hash;
+                this.encodedTypeLength = encodedTypeLength;
             }
         }
 
@@ -96,7 +107,7 @@ public class StructuredDataEncoder {
         private final Map<String, List<StructuredData.Entry>> typesSnapshot;
         private final Map<String, List<CompiledField>> compiledTypes;
         private final Map<String, Integer> encodedStructLengths;
-        private final Map<String, byte[]> typeHashes = new ConcurrentHashMap<>();
+        private final Map<String, CachedTypeHash> typeHashes = new ConcurrentHashMap<>();
 
         public StructuredDataEncoder(String jsonMessageInString) throws IOException, RuntimeException {
             // Parse String Message into object and validate
@@ -322,13 +333,20 @@ public class StructuredDataEncoder {
         }
 
         private byte[] typeHash(String primaryType, EncodeBudget budget) {
-            byte[] cached = typeHashes.get(primaryType);
+            CachedTypeHash cached = typeHashes.get(primaryType);
             if (cached != null) {
-                return cached.clone();
+                if (budget != null && budget.chargedTypes.add(primaryType)) {
+                    budget.consumeInputBytes(cached.encodedTypeLength);
+                }
+                return cached.hash.clone();
             }
-            byte[] computed = sha3(encodeType(primaryType, budget).getBytes(StandardCharsets.UTF_8));
-            byte[] existing = typeHashes.putIfAbsent(primaryType, computed);
-            return (existing != null ? existing : computed).clone();
+            byte[] encodedTypeBytes = encodeType(primaryType, budget).getBytes(StandardCharsets.UTF_8);
+            if (budget != null) {
+                budget.chargedTypes.add(primaryType);
+            }
+            CachedTypeHash computed = new CachedTypeHash(sha3(encodedTypeBytes), encodedTypeBytes.length);
+            CachedTypeHash existing = typeHashes.putIfAbsent(primaryType, computed);
+            return (existing != null ? existing : computed).hash.clone();
         }
 
         public List<Integer> getArrayDimensionsFromDeclaration(String declaration) {
@@ -505,12 +523,6 @@ public class StructuredDataEncoder {
                     bi = new BigInteger(significant, 16);
                 } else if (str.matches("[0-9a-fA-F]{40}")) {
                     bi = new BigInteger(str, 16);
-                } else if (str.matches("[0-9]+")) {
-                    String significant = stripLeadingZeros(str);
-                    if (significant.length() > 49) {
-                        throw new RuntimeException("Address value out of 160-bit range");
-                    }
-                    bi = new BigInteger(significant);
                 } else {
                     throw new IllegalArgumentException("Invalid address value");
                 }
@@ -573,9 +585,6 @@ public class StructuredDataEncoder {
                 System.arraycopy(raw, 0, hashBytes, 0, raw.length);
                 return hashBytes;
             } else if (baseType.equals("address")) {
-                if (!(data instanceof String)) {
-                    throw new RuntimeException("Invalid address value of type: " + describeValueType(data));
-                }
                 return encodeAddressValue(data, budget);
             } else {
                 throw new RuntimeException("Unsupported array base type: " + baseType);

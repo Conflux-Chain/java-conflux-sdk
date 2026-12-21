@@ -542,18 +542,26 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"-1\"]"));
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x\"]"));
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x10000000000000000000000000000000000000000\"]"));
-        String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
-        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"" + twoTo160 + "\"]"));
-        // Valid 160-bit prefixed hex, unprefixed 40-char hex (including digit-only), and decimal values succeed
+        // Ambiguous short unprefixed strings must be rejected rather than silently changing meaning
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"10\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("address", "\"10\""));
+        // Valid 160-bit prefixed hex, unprefixed 40-char hex (including digit-only), and BigInteger values succeed
         assertEquals(
                 hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\"]"),
                 hashItems("address[]", "[\"1a2f80341409639ea6a35bbcab8299066109aa55\"]"));
         assertEquals(
                 hashItems("address[]", "[\"0x0000000000000000000000000000000000000010\"]"),
                 hashItems("address[]", "[\"0000000000000000000000000000000000000010\"]"));
-        hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\",\"0\"]");
+        assertEquals(
+                hashItems("address", "\"0x10\""),
+                hashItems("address", "\"0000000000000000000000000000000000000010\""));
+        hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\"]");
+
+        // BigInteger values work in both scalar address and address[]
         String maxAddr = BigInteger.ONE.shiftLeft(160).subtract(BigInteger.ONE).toString();
-        hashItems("address[]", "[\"" + maxAddr + "\"]");
+        String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
+        hashItems("address[]", "[" + maxAddr + "]");
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[" + twoTo160 + "]"));
     }
 
     @Test
