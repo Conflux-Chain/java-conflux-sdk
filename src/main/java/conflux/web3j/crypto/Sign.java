@@ -1,10 +1,10 @@
 package conflux.web3j.crypto;
 
+import conflux.web3j.types.AddressType;
 import org.web3j.crypto.ECDSASignature;
 import org.web3j.crypto.ECKeyPair;
 import org.web3j.crypto.Hash;
 import org.web3j.crypto.Keys;
-import org.web3j.utils.Numeric;
 
 import java.math.BigInteger;
 
@@ -33,24 +33,37 @@ public class Sign {
     }
 
     public static String recoverSignature(SignatureData sd, byte[] data, String address) {
-        String addressRecovered = null;
+        if (sd == null || data == null || sd.getV() == null || sd.getV().length != 1
+                || sd.getR() == null || sd.getS() == null) {
+            return null;
+        }
 
-        // Iterate for each possible key to recover
-        for (int i = 0; i < 4; i++) {
-            BigInteger publicKey =
-                    org.web3j.crypto.Sign.recoverFromSignature(
-                            (byte) i,
-                            new ECDSASignature(
-                                    new BigInteger(1, sd.getR()), new BigInteger(1, sd.getS())),
-                            data);
+        int v = Byte.toUnsignedInt(sd.getV()[0]);
+        int recId = v >= 27 ? v - 27 : v;
+        if (recId > 3) {
+            return null;
+        }
 
-            if (publicKey != null) {
-                addressRecovered =  Numeric.prependHexPrefix(Keys.getAddress(publicKey.toString()));
+        BigInteger r = new BigInteger(1, sd.getR());
+        BigInteger s = new BigInteger(1, sd.getS());
+        BigInteger curveN = org.web3j.crypto.Sign.CURVE_PARAMS.getN();
+        if (r.signum() <= 0 || r.compareTo(curveN) >= 0 || s.signum() <= 0 || s.compareTo(curveN) >= 0) {
+            return null;
+        }
 
-                if (addressRecovered.equals(address)) {
-                    break;
-                }
-            }
+        BigInteger publicKey =
+                org.web3j.crypto.Sign.recoverFromSignature(
+                        recId,
+                        new ECDSASignature(r, s),
+                        data);
+
+        if (publicKey == null) {
+            return null;
+        }
+
+        String addressRecovered = AddressType.User.normalize(Keys.getAddress(publicKey));
+        if (address != null && !addressRecovered.equalsIgnoreCase(address)) {
+            return null;
         }
 
         return addressRecovered;
