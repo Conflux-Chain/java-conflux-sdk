@@ -6,8 +6,10 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -31,31 +33,8 @@ import static org.web3j.crypto.Hash.sha3String;
 public class StructuredDataEncoder {
         public final StructuredData.CIP23Message jsonMessageObject;
 
-        // Matches array declarations like arr[5][10], arr[][], arr[][34][], etc.
-        // Doesn't match array declarations where there is a 0 in any dimension.
-        // Eg- arr[0][5] is not matched.
-        final String arrayTypeRegex = "^([a-zA-Z_$][a-zA-Z_$0-9]*)((\\[([1-9]\\d*)?\\])+)$";
-        final Pattern arrayTypePattern = Pattern.compile(arrayTypeRegex);
-
-        final String bytesTypeRegex = "^bytes[0-9][0-9]?$";
-        final Pattern bytesTypePattern = Pattern.compile(bytesTypeRegex);
-
-        // This regex tries to extract the dimensions from the
-        // square brackets of an array declaration using the ``Regex Groups``.
-        // Eg- It extracts ``5, 6, 7`` from ``[5][6][7]``
-        final String arrayDimensionRegex = "\\[([1-9]\\d*)?\\]";
-        final Pattern arrayDimensionPattern = Pattern.compile(arrayDimensionRegex);
-
-        // Fields of Entry Objects need to follow a regex pattern
-        // Type Regex matches to a valid name or an array declaration.
-        final String typeRegex = "^[a-zA-Z_$][a-zA-Z_$0-9]*(\\[([1-9]\\d*)?\\])*$";
-        final Pattern typePattern = Pattern.compile(typeRegex);
-        // Identifier Regex matches to a valid name, but can't be an array declaration.
-        final String identifierRegex = "^[a-zA-Z_$][a-zA-Z_$0-9]*$";
-        final Pattern identifierPattern = Pattern.compile(identifierRegex);
-
-        final String integerTypeRegex = "^(u?)int(\\d*)$";
-        final Pattern integerTypePattern = Pattern.compile(integerTypeRegex);
+        private static final Pattern BYTES_TYPE_PATTERN = Pattern.compile("^bytes\\d+$");
+        private static final Pattern INTEGER_TYPE_PATTERN = Pattern.compile("^(u?)int(\\d*)$");
 
         // The types are fixed once the message is parsed, so each type hash is computed only once
         private final Map<String, List<StructuredData.Entry>> typesSnapshot;
@@ -312,7 +291,7 @@ public class StructuredDataEncoder {
         }
 
         private int parseIntegerBitWidth(String type) {
-            Matcher matcher = integerTypePattern.matcher(type);
+            Matcher matcher = INTEGER_TYPE_PATTERN.matcher(type);
             if (!matcher.matches()) {
                 throw new RuntimeException("Invalid integer type " + type);
             }
@@ -332,7 +311,7 @@ public class StructuredDataEncoder {
 
         private static int parseFixedBytesLength(String type) {
             String lenStr = type.substring(5);
-            if (lenStr.startsWith("0")) {
+            if (lenStr.startsWith("0") || lenStr.length() > 2) {
                 throw new RuntimeException("Invalid bytes type " + type);
             }
             int len = Integer.parseInt(lenStr);
@@ -357,9 +336,6 @@ public class StructuredDataEncoder {
         }
 
         private byte[] convertToEncodedItem(String baseType, Object data) {
-            if (data == null) {
-                throw new RuntimeException("Array element cannot be null for type " + baseType);
-            }
             byte[] hashBytes;
             try {
                 if (baseType.toLowerCase().startsWith("uint")
@@ -399,7 +375,7 @@ public class StructuredDataEncoder {
                         throw new RuntimeException("Invalid bytes value: " + data);
                     }
                     hashBytes = sha3(parseHexBytes((String) data));
-                } else if (bytesTypePattern.matcher(baseType).find()) {
+                } else if (BYTES_TYPE_PATTERN.matcher(baseType).matches()) {
                     if (!(data instanceof String)) {
                         throw new RuntimeException("Invalid " + baseType + " value: " + data);
                     }
@@ -410,13 +386,27 @@ public class StructuredDataEncoder {
                     }
                     hashBytes = new byte[MAX_BYTE_LENGTH];
                     System.arraycopy(raw, 0, hashBytes, 0, raw.length);
-                } else {
+                } else if (baseType.equals("address")) {
                     if (!(data instanceof String)) {
-                        throw new RuntimeException("Invalid " + baseType + " value: " + data);
+                        throw new RuntimeException("Invalid address value: " + data);
                     }
-                    byte[] b = convertArgToBytes((String) data);
-                    BigInteger bi = new BigInteger(1, b);
+                    String str = (String) data;
+                    BigInteger bi;
+                    if (Numeric.containsHexPrefix(str)) {
+                        String clean = Numeric.cleanHexPrefix(str);
+                        if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                            throw new IllegalArgumentException("Invalid address hex string: " + str);
+                        }
+                        bi = new BigInteger(clean, 16);
+                    } else {
+                        bi = new BigInteger(str);
+                    }
+                    if (bi.signum() < 0 || bi.bitLength() > 160) {
+                        throw new RuntimeException("Address value out of 160-bit range: " + str);
+                    }
                     hashBytes = Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
+                } else {
+                    throw new RuntimeException("Unsupported array base type: " + baseType);
                 }
             } catch (RuntimeException e) {
                 throw e;
@@ -427,6 +417,34 @@ public class StructuredDataEncoder {
             return hashBytes;
         }
 
+        private static final class ArrayFrame {
+            final int dimIndex;
+            final List<Object> items;
+            int nextIndex;
+            final ByteArrayOutputStream encodedItems = new ByteArrayOutputStream();
+
+            ArrayFrame(int dimIndex, List<Object> items) {
+                this.dimIndex = dimIndex;
+                this.items = items;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<Object> asValidatedArrayList(
+                String arrayType, int expectedLength, Object value) {
+            if (!(value instanceof List)) {
+                throw new RuntimeException("Invalid " + arrayType + " value: " + value);
+            }
+            List<Object> items = (List<Object>) value;
+            if (expectedLength >= 0 && items.size() != expectedLength) {
+                throw new RuntimeException(
+                        String.format(
+                                "Array data for %s has length %d, but expected length is %d",
+                                arrayType, items.size(), expectedLength));
+            }
+            return items;
+        }
+
         /**
          * Encode an array as the keccak256 hash of its concatenated element encodings. The last pair of
          * brackets is the outermost dimension, and every nested array is hashed on its own, so that
@@ -434,38 +452,45 @@ public class StructuredDataEncoder {
          */
         @SuppressWarnings("unchecked")
         private byte[] encodeArray(String arrayType, Object value) {
-            if (!(value instanceof List)) {
-                throw new RuntimeException("Invalid " + arrayType + " value: " + value);
-            }
-            List<Object> items = (List<Object>) value;
+            int bracketPos = arrayType.indexOf('[');
+            String baseType = arrayType.substring(0, bracketPos);
+            List<Integer> dimensions = getArrayDimensionsFromDeclaration(arrayType);
+            int outerDimIndex = dimensions.size() - 1;
 
-            int bracketIndex = arrayType.lastIndexOf('[');
-            String elementType = arrayType.substring(0, bracketIndex);
-            String declaredLength = arrayType.substring(bracketIndex + 1, arrayType.length() - 1);
-            if (!declaredLength.isEmpty() && Integer.parseInt(declaredLength) != items.size()) {
-                throw new RuntimeException(
-                        String.format(
-                                "Array data for %s has length %d, but expected length is %s",
-                                arrayType, items.size(), declaredLength));
-            }
+            List<Object> rootItems = asValidatedArrayList(arrayType, dimensions.get(outerDimIndex), value);
+            Deque<ArrayFrame> stack = new ArrayDeque<>();
+            stack.push(new ArrayFrame(outerDimIndex, rootItems));
 
-            ByteArrayOutputStream encodedItems = new ByteArrayOutputStream();
-            for (Object item : items) {
+            while (true) {
+                ArrayFrame frame = stack.peek();
+                if (frame.nextIndex == frame.items.size()) {
+                    stack.pop();
+                    byte[] hashed = sha3(frame.encodedItems.toByteArray());
+                    if (stack.isEmpty()) {
+                        return hashed;
+                    }
+                    stack.peek().encodedItems.write(hashed, 0, hashed.length);
+                    continue;
+                }
+
+                Object item = frame.items.get(frame.nextIndex++);
                 if (item == null) {
-                    throw new RuntimeException("Array element cannot be null for type " + elementType);
+                    throw new RuntimeException("Array element cannot be null for type " + arrayType);
                 }
-                byte[] encodedItem;
-                if (isArrayType(elementType)) {
-                    encodedItem = encodeArray(elementType, item);
-                } else if (typesSnapshot.containsKey(elementType)) {
-                    encodedItem = sha3(encodeData(elementType, (HashMap<String, Object>) item));
-                } else {
-                    encodedItem = convertToEncodedItem(elementType, item);
-                }
-                encodedItems.write(encodedItem, 0, encodedItem.length);
-            }
 
-            return sha3(encodedItems.toByteArray());
+                if (frame.dimIndex > 0) {
+                    int childDimIndex = frame.dimIndex - 1;
+                    List<Object> childItems =
+                            asValidatedArrayList(arrayType, dimensions.get(childDimIndex), item);
+                    stack.push(new ArrayFrame(childDimIndex, childItems));
+                } else {
+                    byte[] encodedItem =
+                            typesSnapshot.containsKey(baseType)
+                                    ? sha3(encodeData(baseType, (HashMap<String, Object>) item))
+                                    : convertToEncodedItem(baseType, item);
+                    frame.encodedItems.write(encodedItem, 0, encodedItem.length);
+                }
+            }
         }
 
         @SuppressWarnings("unchecked")
@@ -504,7 +529,7 @@ public class StructuredDataEncoder {
                             sha3(encodeData(field.getType(), (HashMap<String, Object>) value));
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
-                } else if (bytesTypePattern.matcher(field.getType()).find()) {
+                } else if (BYTES_TYPE_PATTERN.matcher(field.getType()).matches()) {
                     encTypes.add(field.getType());
                     encValues.add(parseHexBytes((String) value));
                 } else if (isArrayType(field.getType())) {
@@ -648,10 +673,18 @@ public class StructuredDataEncoder {
                     int bracketPos = fieldType.indexOf('[');
                     String baseType = bracketPos >= 0 ? fieldType.substring(0, bracketPos) : fieldType;
                     if (!types.containsKey(baseType)) {
-                        if (integerTypePattern.matcher(baseType).matches()) {
+                        if (baseType.equals("address")
+                                || baseType.equals("bool")
+                                || baseType.equals("string")
+                                || baseType.equals("bytes")) {
+                            // supported primitive type
+                        } else if (INTEGER_TYPE_PATTERN.matcher(baseType).matches()) {
                             parseIntegerBitWidth(baseType);
-                        } else if (bytesTypePattern.matcher(baseType).matches()) {
+                        } else if (BYTES_TYPE_PATTERN.matcher(baseType).matches()) {
                             parseFixedBytesLength(baseType);
+                        } else {
+                            throw new RuntimeException(
+                                    String.format("Invalid Type %s in %s", entry.getType(), structName));
                         }
                     }
                 }
@@ -705,29 +738,6 @@ public class StructuredDataEncoder {
                 throw new IllegalArgumentException("Invalid hex string: " + inputValue);
             }
             return Numeric.hexStringToByteArray(inputValue);
-        }
-
-        private static byte[] convertArgToBytes(String inputValue) throws Exception {
-            if (inputValue == null) {
-                throw new IllegalArgumentException("Input value cannot be null");
-            }
-            String hexValue;
-            if (Numeric.containsHexPrefix(inputValue)) {
-                String clean = Numeric.cleanHexPrefix(inputValue);
-                if (!clean.matches("[0-9a-fA-F]*")) {
-                    throw new IllegalArgumentException("Invalid hex string: " + inputValue);
-                }
-                hexValue = inputValue;
-            } else {
-                BigInteger value = new BigInteger(inputValue);
-                hexValue = Numeric.toHexStringNoPrefix(value.toByteArray());
-                // fix sign condition
-                if (hexValue.length() > 64 && hexValue.startsWith("00")) {
-                    hexValue = hexValue.substring(2);
-                }
-            }
-
-            return Numeric.hexStringToByteArray(hexValue);
         }
 }
 

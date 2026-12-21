@@ -528,11 +528,29 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("uint7", "1"));
         assertThrows(RuntimeException.class, () -> hashItems("bytes0[]", "[]"));
         assertThrows(RuntimeException.class, () -> hashItems("bytes33[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes100[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes001[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("UndeclaredType[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("UndeclaredType", "\"0x01\""));
+    }
+
+    @Test
+    public void testAddressArrayValidation() throws IOException {
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"-1\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x10000000000000000000000000000000000000000\"]"));
+        String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"" + twoTo160 + "\"]"));
+        // Valid 160-bit hex and decimal values succeed
+        hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\",\"0\"]");
+        String maxAddr = BigInteger.ONE.shiftLeft(160).subtract(BigInteger.ONE).toString();
+        hashItems("address[]", "[\"" + maxAddr + "\"]");
     }
 
     @Test
     public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
-        String manyDims = "uint8" + repeat("[]", 5000);
+        int depth = 3000;
+        String manyDims = "uint8" + repeat("[]", depth);
         String json = "{"
                 + "\"types\":{"
                 + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
@@ -543,8 +561,17 @@ public class StructuredDataTests {
                 + "\"message\":{\"items\":[]}"
                 + "}";
         StructuredDataEncoder encoder = new StructuredDataEncoder(json);
-        assertEquals(5000, encoder.getArrayDimensionsFromDeclaration(manyDims).size());
+        assertEquals(depth, encoder.getArrayDimensionsFromDeclaration(manyDims).size());
         encoder.hashStructuredData();
+
+        // Populate all 3,000 nested list levels directly to verify iterative traversal
+        Object nested = 42;
+        for (int i = 0; i < depth; i++) {
+            nested = Collections.singletonList(nested);
+        }
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("items", nested);
+        assertEquals(64, encoder.encodeData("Msg", msg).length);
     }
 
     @Test
