@@ -15,6 +15,8 @@ import org.web3j.utils.Numeric;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.math.BigInteger;
 import java.util.Arrays;
 
@@ -135,5 +137,20 @@ public class RawTransactionTests {
         byte[] expectedPreimage = RawTransaction.concat(new byte[]{'c', 'f', 'x', 1}, RlpEncoder.encode(tx.toRlp()));
         BigInteger recoveredPubKey = Sign.recoverFromSignature(v, new ECDSASignature(r, s), Hash.sha3(expectedPreimage));
         assertEquals(keyPair.getPublicKey(), recoveredPubKey);
+    }
+
+    @Test
+    @DisplayName("Sign rejects recipient address from a different network")
+    void signRejectsCrossNetworkRecipientTest() {
+        ECKeyPair keyPair = ECKeyPair.create(new BigInteger("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 16));
+        Address testnetRecipient = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1);
+        RawTransaction mainnetTx = RawTransaction.transfer(BigInteger.ZERO, testnetRecipient, BigInteger.ONE, BigInteger.TEN);
+        mainnetTx.setGasPrice(BigInteger.ONE);
+        mainnetTx.setChainId(BigInteger.valueOf(1029));
+
+        assertThrows(IllegalArgumentException.class, () -> mainnetTx.sign(keyPair));
+
+        mainnetTx.setChainId(BigInteger.ONE);
+        assertNotNull(mainnetTx.sign(keyPair));
     }
 }
