@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,7 +31,6 @@ import org.web3j.utils.Numeric;
 
 import static org.web3j.abi.datatypes.Type.MAX_BYTE_LENGTH;
 import static org.web3j.crypto.Hash.sha3;
-import static org.web3j.crypto.Hash.sha3String;
 
 public class StructuredDataEncoder {
         public final StructuredData.CIP23Message jsonMessageObject;
@@ -40,7 +40,9 @@ public class StructuredDataEncoder {
         private static final int MAX_ENCODED_WORDS = 2_000_000;
         private static final long MAX_DYNAMIC_INPUT_BYTES = 16L * 1024 * 1024;
         private static final int MAX_STRUCT_DEPTH = 256;
+        private static final int MAX_ARRAY_DEPTH = 4096;
         private static final byte[] ZERO_WORD = new byte[MAX_BYTE_LENGTH];
+        private static final byte[] EMPTY_SHA3 = sha3(new byte[0]);
 
         private static final class EncodeBudget {
             int remainingWords = MAX_ENCODED_WORDS;
@@ -93,6 +95,7 @@ public class StructuredDataEncoder {
         // The types are fixed once the message is parsed, so each type hash is computed only once
         private final Map<String, List<StructuredData.Entry>> typesSnapshot;
         private final Map<String, List<CompiledField>> compiledTypes;
+        private final Map<String, Integer> encodedStructLengths;
         private final Map<String, byte[]> typeHashes = new ConcurrentHashMap<>();
 
         public StructuredDataEncoder(String jsonMessageInString) throws IOException, RuntimeException {
@@ -100,6 +103,25 @@ public class StructuredDataEncoder {
             this.jsonMessageObject = parseJSONMessage(jsonMessageInString);
             this.typesSnapshot = snapshotTypes(this.jsonMessageObject.getTypes());
             this.compiledTypes = compileTypes(this.typesSnapshot);
+            this.encodedStructLengths = computeEncodedStructLengths(this.typesSnapshot);
+        }
+
+        private static Map<String, Integer> computeEncodedStructLengths(
+                Map<String, List<StructuredData.Entry>> types) {
+            Map<String, Integer> lengths = new HashMap<>(types.size());
+            for (Map.Entry<String, List<StructuredData.Entry>> entry : types.entrySet()) {
+                List<StructuredData.Entry> fields = entry.getValue();
+                int len = entry.getKey().length() + 2; // name + "(" + ")"
+                for (int i = 0; i < fields.size(); i++) {
+                    StructuredData.Entry field = fields.get(i);
+                    len += field.getType().length() + 1 + field.getName().length();
+                    if (i > 0) {
+                        len += 1; // ","
+                    }
+                }
+                lengths.put(entry.getKey(), len);
+            }
+            return Collections.unmodifiableMap(lengths);
         }
 
         private static Map<String, List<StructuredData.Entry>> snapshotTypes(
@@ -224,8 +246,12 @@ public class StructuredDataEncoder {
         }
 
         public Set<String> getDependencies(String primaryType) {
+            return getDependencies(primaryType, null);
+        }
+
+        private Set<String> getDependencies(String primaryType, EncodeBudget budget) {
             // Find all the dependencies of a type
-            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
+            Map<String, List<CompiledField>> types = compiledTypes;
             Set<String> deps = new HashSet<>();
 
             if (!types.containsKey(primaryType)) {
@@ -235,24 +261,24 @@ public class StructuredDataEncoder {
             List<String> remainingTypes = new ArrayList<>();
             remainingTypes.add(primaryType);
             deps.add(primaryType);
+            if (budget != null) {
+                budget.consumeInputBytes(encodedStructLengths.get(primaryType));
+            }
 
             while (remainingTypes.size() > 0) {
-                String structName = remainingTypes.get(remainingTypes.size() - 1);
-                remainingTypes.remove(remainingTypes.size() - 1);
+                String structName = remainingTypes.remove(remainingTypes.size() - 1);
 
-                for (StructuredData.Entry entry : types.get(structName)) {
-                    String declarationFieldTypeName = entry.getType();
-                    String baseDeclarationTypeName =
-                            isArrayType(declarationFieldTypeName)
-                                    ? declarationFieldTypeName.substring(
-                                    0, declarationFieldTypeName.indexOf('['))
-                                    : declarationFieldTypeName;
+                for (CompiledField field : types.get(structName)) {
+                    String baseDeclarationTypeName = field.isArray ? field.arrayBaseType : field.type;
                     if (!types.containsKey(baseDeclarationTypeName)) {
                         // Don't expand on non-user defined types
                     } else if (deps.contains(baseDeclarationTypeName)) {
                         // Skip types which are already expanded
                     } else {
                         // Encountered a user defined type
+                        if (budget != null) {
+                            budget.consumeInputBytes(encodedStructLengths.get(baseDeclarationTypeName));
+                        }
                         deps.add(baseDeclarationTypeName);
                         remainingTypes.add(baseDeclarationTypeName);
                     }
@@ -271,7 +297,11 @@ public class StructuredDataEncoder {
         }
 
         public String encodeType(String primaryType) {
-            Set<String> deps = getDependencies(primaryType);
+            return encodeType(primaryType, null);
+        }
+
+        private String encodeType(String primaryType, EncodeBudget budget) {
+            Set<String> deps = getDependencies(primaryType, budget);
             deps.remove(primaryType);
 
             // Sort the other dependencies based on Alphabetical Order and finally add the primaryType
@@ -288,11 +318,17 @@ public class StructuredDataEncoder {
         }
 
         public byte[] typeHash(String primaryType) {
-            return typeHashes
-                    .computeIfAbsent(
-                            primaryType,
-                            type -> Numeric.hexStringToByteArray(sha3String(encodeType(type))))
-                    .clone();
+            return typeHash(primaryType, null);
+        }
+
+        private byte[] typeHash(String primaryType, EncodeBudget budget) {
+            byte[] cached = typeHashes.get(primaryType);
+            if (cached != null) {
+                return cached.clone();
+            }
+            byte[] computed = sha3(encodeType(primaryType, budget).getBytes(StandardCharsets.UTF_8));
+            byte[] existing = typeHashes.putIfAbsent(primaryType, computed);
+            return (existing != null ? existing : computed).clone();
         }
 
         public List<Integer> getArrayDimensionsFromDeclaration(String declaration) {
@@ -437,9 +473,59 @@ public class StructuredDataEncoder {
             return i == 0 ? s : s.substring(i);
         }
 
+        private static String describeValueType(Object value) {
+            return value == null ? "null" : value.getClass().getName();
+        }
+
+        private static byte[] hashUtf8String(String str, EncodeBudget budget) {
+            if (str.length() > budget.remainingInputBytes) {
+                throw new RuntimeException("Structured data exceeds maximum dynamic input size");
+            }
+            byte[] utf8 = str.getBytes(StandardCharsets.UTF_8);
+            budget.consumeInputBytes(utf8.length);
+            return sha3(utf8);
+        }
+
+        private static byte[] encodeAddressValue(Object data, EncodeBudget budget) {
+            BigInteger bi;
+            if (data instanceof BigInteger) {
+                bi = (BigInteger) data;
+            } else if (data instanceof String) {
+                String str = (String) data;
+                budget.consumeInputBytes(str.length());
+                if (Numeric.containsHexPrefix(str)) {
+                    String clean = Numeric.cleanHexPrefix(str);
+                    if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                        throw new IllegalArgumentException("Invalid address hex string");
+                    }
+                    String significant = stripLeadingZeros(clean);
+                    if (significant.length() > 40) {
+                        throw new RuntimeException("Address value out of 160-bit range");
+                    }
+                    bi = new BigInteger(significant, 16);
+                } else if (str.matches("[0-9a-fA-F]{40}")) {
+                    bi = new BigInteger(str, 16);
+                } else if (str.matches("[0-9]+")) {
+                    String significant = stripLeadingZeros(str);
+                    if (significant.length() > 49) {
+                        throw new RuntimeException("Address value out of 160-bit range");
+                    }
+                    bi = new BigInteger(significant);
+                } else {
+                    throw new IllegalArgumentException("Invalid address value");
+                }
+            } else {
+                throw new RuntimeException("Invalid address value of type: " + describeValueType(data));
+            }
+            if (bi.signum() < 0 || bi.bitLength() > 160) {
+                throw new RuntimeException("Address value out of 160-bit range");
+            }
+            return Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
+        }
+
         private byte[] convertToEncodedItem(String baseType, Object data, EncodeBudget budget) {
             if (baseType.startsWith("uint") || baseType.startsWith("int")) {
-                BigInteger value = convertToBigInt(data);
+                BigInteger value = convertToBigInt(data, budget);
                 checkIntegerRange(baseType, value);
                 if (value.signum() >= 0) {
                     return Numeric.toBytesPadded(value, MAX_BYTE_LENGTH);
@@ -459,28 +545,27 @@ public class StructuredDataEncoder {
                 return hashBytes;
             } else if (baseType.equals("bool")) {
                 if (!(data instanceof Boolean)) {
-                    throw new RuntimeException("Invalid bool value: " + data);
+                    throw new RuntimeException("Invalid bool value of type: " + describeValueType(data));
                 }
                 return Numeric.toBytesPadded(
                         ((Boolean) data) ? BigInteger.ONE : BigInteger.ZERO,
                         MAX_BYTE_LENGTH);
             } else if (baseType.equals("string")) {
                 if (!(data instanceof String)) {
-                    throw new RuntimeException("Invalid string value: " + data);
+                    throw new RuntimeException("Invalid string value of type: " + describeValueType(data));
                 }
-                String str = (String) data;
-                budget.consumeInputBytes(str.length());
-                return Numeric.hexStringToByteArray(sha3String(str));
+                return hashUtf8String((String) data, budget);
             } else if (baseType.equals("bytes")) {
                 if (!(data instanceof String)) {
-                    throw new RuntimeException("Invalid bytes value: " + data);
+                    throw new RuntimeException("Invalid bytes value of type: " + describeValueType(data));
                 }
                 String str = (String) data;
                 budget.consumeInputBytes(str.length());
                 return sha3(parseHexBytes(str));
             } else if (BYTES_TYPE_PATTERN.matcher(baseType).matches()) {
                 if (!(data instanceof String)) {
-                    throw new RuntimeException("Invalid " + baseType + " value: " + data);
+                    throw new RuntimeException(
+                            "Invalid " + baseType + " value of type: " + describeValueType(data));
                 }
                 int expectedLen = parseFixedBytesLength(baseType);
                 byte[] raw = parseFixedHexBytes((String) data, expectedLen);
@@ -489,36 +574,9 @@ public class StructuredDataEncoder {
                 return hashBytes;
             } else if (baseType.equals("address")) {
                 if (!(data instanceof String)) {
-                    throw new RuntimeException("Invalid address value: " + data);
+                    throw new RuntimeException("Invalid address value of type: " + describeValueType(data));
                 }
-                String str = (String) data;
-                budget.consumeInputBytes(str.length());
-                BigInteger bi;
-                if (Numeric.containsHexPrefix(str)) {
-                    String clean = Numeric.cleanHexPrefix(str);
-                    if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
-                        throw new IllegalArgumentException("Invalid address hex string: " + str);
-                    }
-                    String significant = stripLeadingZeros(clean);
-                    if (significant.length() > 40) {
-                        throw new RuntimeException("Address value out of 160-bit range: " + str);
-                    }
-                    bi = new BigInteger(significant, 16);
-                } else if (str.matches("[0-9a-fA-F]{40}")) {
-                    bi = new BigInteger(str, 16);
-                } else if (str.matches("[0-9]+")) {
-                    String significant = stripLeadingZeros(str);
-                    if (significant.length() > 49) {
-                        throw new RuntimeException("Address value out of 160-bit range: " + str);
-                    }
-                    bi = new BigInteger(significant);
-                } else {
-                    throw new IllegalArgumentException("Invalid address value: " + str);
-                }
-                if (bi.signum() < 0 || bi.bitLength() > 160) {
-                    throw new RuntimeException("Address value out of 160-bit range: " + str);
-                }
-                return Numeric.toBytesPadded(bi, MAX_BYTE_LENGTH);
+                return encodeAddressValue(data, budget);
             } else {
                 throw new RuntimeException("Unsupported array base type: " + baseType);
             }
@@ -527,11 +585,22 @@ public class StructuredDataEncoder {
         private static final class ArrayFrame {
             final int dimIndex;
             final Iterator<Object> iterator;
-            final Keccak.Digest256 digest = new Keccak.Digest256();
+            Keccak.Digest256 digest;
 
             ArrayFrame(int dimIndex, List<Object> items) {
                 this.dimIndex = dimIndex;
                 this.iterator = items.iterator();
+            }
+
+            void update(byte[] bytes) {
+                if (digest == null) {
+                    digest = new Keccak.Digest256();
+                }
+                digest.update(bytes, 0, bytes.length);
+            }
+
+            byte[] finish() {
+                return digest == null ? EMPTY_SHA3 : digest.digest();
             }
         }
 
@@ -539,7 +608,8 @@ public class StructuredDataEncoder {
         private static List<Object> asValidatedArrayList(
                 String arrayType, int expectedLength, Object value) {
             if (!(value instanceof List)) {
-                throw new RuntimeException("Invalid " + arrayType + " value: " + value);
+                throw new RuntimeException(
+                        "Invalid " + arrayType + " value of type: " + describeValueType(value));
             }
             List<Object> items = (List<Object>) value;
             if (expectedLength >= 0 && items.size() != expectedLength) {
@@ -573,11 +643,11 @@ public class StructuredDataEncoder {
                 ArrayFrame frame = stack.peek();
                 if (!frame.iterator.hasNext()) {
                     stack.pop();
-                    byte[] hashed = frame.digest.digest();
+                    byte[] hashed = frame.finish();
                     if (stack.isEmpty()) {
                         return hashed;
                     }
-                    stack.peek().digest.update(hashed, 0, hashed.length);
+                    stack.peek().update(hashed);
                     continue;
                 }
 
@@ -587,6 +657,9 @@ public class StructuredDataEncoder {
                 }
 
                 if (frame.dimIndex > 0) {
+                    if (stack.size() >= MAX_ARRAY_DEPTH) {
+                        throw new RuntimeException("Structured data exceeds maximum array nesting depth");
+                    }
                     int childDimIndex = frame.dimIndex - 1;
                     List<Object> childItems =
                             asValidatedArrayList(arrayType, dimensions[childDimIndex], item);
@@ -602,7 +675,7 @@ public class StructuredDataEncoder {
                                                     budget,
                                                     structDepth + 1))
                                     : convertToEncodedItem(baseType, item, budget);
-                    frame.digest.update(encodedItem, 0, encodedItem.length);
+                    frame.update(encodedItem);
                 }
             }
         }
@@ -633,7 +706,7 @@ public class StructuredDataEncoder {
 
             // Add typehash
             encTypes.add("bytes32");
-            encValues.add(typeHash(primaryType));
+            encValues.add(typeHash(primaryType, budget));
 
             // Add field contents
             for (CompiledField field : fields) {
@@ -647,16 +720,16 @@ public class StructuredDataEncoder {
                 }
 
                 if (field.type.equals("string")) {
-                    String str = (String) value;
-                    budget.consumeInputBytes(str.length());
                     encTypes.add("bytes32");
-                    byte[] hashedValue = Numeric.hexStringToByteArray(sha3String(str));
-                    encValues.add(hashedValue);
+                    encValues.add(hashUtf8String((String) value, budget));
                 } else if (field.type.equals("bytes")) {
                     String str = (String) value;
                     budget.consumeInputBytes(str.length());
                     encTypes.add(("bytes32"));
                     encValues.add(sha3(parseHexBytes(str)));
+                } else if (field.type.equals("address")) {
+                    encTypes.add("bytes32");
+                    encValues.add(encodeAddressValue(value, budget));
                 } else if (compiledTypes.containsKey(field.type)) {
                     // User Defined Type
                     byte[] hashedValue =
@@ -679,7 +752,7 @@ public class StructuredDataEncoder {
                     encTypes.add(field.type);
                     // convert to BigInteger for ABI constructor compatibility
                     try {
-                        BigInteger integer = convertToBigInt(value);
+                        BigInteger integer = convertToBigInt(value, budget);
                         checkIntegerRange(field.type, integer);
                         encValues.add(integer);
                     } catch (NumberFormatException | NullPointerException e) {
@@ -741,24 +814,43 @@ public class StructuredDataEncoder {
             return baos.toByteArray();
         }
 
-        private BigInteger convertToBigInt(Object value)
+        private BigInteger convertToBigInt(Object value, EncodeBudget budget)
                 throws NumberFormatException, NullPointerException {
-            String str = value.toString();
+            if (value instanceof BigInteger) {
+                return (BigInteger) value;
+            }
+            if (value instanceof Byte
+                    || value instanceof Short
+                    || value instanceof Integer
+                    || value instanceof Long) {
+                return BigInteger.valueOf(((Number) value).longValue());
+            }
+            if (!(value instanceof String)) {
+                throw new RuntimeException("Invalid integer value of type: " + describeValueType(value));
+            }
+            String str = (String) value;
+            budget.consumeInputBytes(str.length());
             if (str.startsWith("0x")) {
                 String clean = str.substring(2);
+                if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                    throw new NumberFormatException("Invalid hex integer");
+                }
                 String significant = stripLeadingZeros(clean);
                 if (significant.length() > 64) {
                     throw new RuntimeException("Value is out of 256-bit range");
                 }
-                return Numeric.toBigInt(str);
+                return new BigInteger(significant, 16);
             } else {
                 boolean negative = str.startsWith("-");
                 String digits = negative ? str.substring(1) : str;
+                if (digits.isEmpty() || !digits.matches("[0-9]+")) {
+                    throw new NumberFormatException("Invalid decimal integer");
+                }
                 String significant = stripLeadingZeros(digits);
                 if (significant.length() > 78) {
                     throw new RuntimeException("Value is out of 256-bit range");
                 }
-                return new BigInteger(str);
+                return new BigInteger(negative ? "-" + significant : significant);
             }
         }
 

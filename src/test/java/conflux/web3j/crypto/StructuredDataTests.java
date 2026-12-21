@@ -706,6 +706,42 @@ public class StructuredDataTests {
     }
 
     @Test
+    public void testZeroPaddedIntegerAndScalarAddressBudget() throws IOException {
+        String intFields = repeat("{\"name\":\"x\",\"type\":\"uint256\"},", 999) + "{\"name\":\"x\",\"type\":\"uint256\"}";
+        String intJson = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],\"Msg\":[" + intFields + "]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"},\"message\":{}}";
+        StructuredDataEncoder intEncoder = new StructuredDataEncoder(intJson);
+        HashMap<String, Object> intMsg = new HashMap<>();
+        intMsg.put("x", repeat("0", 100_000) + "1");
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> intEncoder.encodeData("Msg", intMsg)));
+
+        String addrFields = repeat("{\"name\":\"a\",\"type\":\"address\"},", 999) + "{\"name\":\"a\",\"type\":\"address\"}";
+        String addrJson = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],\"Msg\":[" + addrFields + "]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"},\"message\":{}}";
+        StructuredDataEncoder addrEncoder = new StructuredDataEncoder(addrJson);
+        HashMap<String, Object> addrMsg = new HashMap<>();
+        addrMsg.put("a", "0x" + repeat("0", 100_000) + "1");
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> addrEncoder.encodeData("Msg", addrMsg)));
+    }
+
+    @Test
+    public void testDeeplyNestedListRejectedInBoolArrayWithoutStackOverflow() throws IOException {
+        String json = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"flags\",\"type\":\"bool[]\"}]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"},\"message\":{\"flags\":[]}}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        Object nested = true;
+        for (int i = 0; i < 10_000; i++) {
+            nested = Collections.singletonList(nested);
+        }
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("flags", Collections.singletonList(nested));
+        assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", msg));
+    }
+
+    @Test
     public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
         int depth = 3000;
         String manyDims = "uint8" + repeat("[]", depth);
