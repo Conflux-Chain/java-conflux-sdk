@@ -344,17 +344,9 @@ public class StructuredDataEncoder {
                 Object value = data.get(field.getName());
 
                 if (value == null) {
+                    // A missing field of any type is 32 zero bytes, as in the cip-23 JavaScript library
                     encTypes.add("bytes32");
-                    if (field.getType().equals("string")) {
-                        encValues.add(Numeric.hexStringToByteArray(sha3String("")));
-                    } else if (field.getType().equals("bytes")
-                            || arrayTypePattern.matcher(field.getType()).find()) {
-                        encValues.add(sha3(new byte[0]));
-                    } else {
-                        // Atomic types and structs. A null struct is 32 zero bytes rather than the hash
-                        // of an empty struct, which would never terminate for self-referencing types.
-                        encValues.add(new byte[MAX_BYTE_LENGTH]);
-                    }
+                    encValues.add(new byte[MAX_BYTE_LENGTH]);
                     continue;
                 }
 

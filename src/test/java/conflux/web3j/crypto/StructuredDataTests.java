@@ -432,4 +432,18 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("Item[]", "[null]"));
     }
 
+    @Test
+    public void testNullFieldsMatchJsLibrary() throws IOException {
+        assertEquals("0x636f973f8c3673e2e15c2f05b867d87c44c0fd21edfa2f4e759b7ff7b19ef3cd",
+                hashItems("string", "null"));
+        assertEquals("0xa42841e77d77659d047373825356d28cf265c8ac2233fb8bdbe998b07ff01142",
+                hashItems("bytes", "null"));
+        assertEquals("0x8f500b37ee4210b94bf0d885d7ffde00f4095619f24e64cde86a286f31eec1f3",
+                hashItems("uint256[]", "null"));
+        assertEquals("0x483d40654d5c296d151abdf2b89e13fe6dae0b12cf83b1f144a15bf571c7d5b2",
+                hashItems("uint256", "null"));
+        assertEquals("0xdde2b91ff5b1ae25f1489f81a8b5c6721319a360fad666e66daa332c3cf5ef23",
+                hashItems("address", "null"));
+    }
+
 }
