@@ -5,10 +5,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -122,10 +126,26 @@ public class AccountManager {
 		walletFile.setAddress(AddressType.User.normalize(walletFile.getAddress()));
 
 		String filename = String.format("%s%s%s", keyfilePrefix, walletFile.getAddress(), keyfileExt);
-		File keyfile = new File(this.dir, filename);
-		objectMapper.writeValue(keyfile, walletFile);
+		Path keyfilePath = this.dirPath.resolve(filename);
+		byte[] content = objectMapper.writeValueAsBytes(walletFile);
+
+		try {
+			Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+			if (!Files.exists(keyfilePath)) {
+				Files.createFile(keyfilePath, PosixFilePermissions.asFileAttribute(ownerOnly));
+			} else {
+				Files.setPosixFilePermissions(keyfilePath, ownerOnly);
+			}
+			Files.write(keyfilePath, content, StandardOpenOption.TRUNCATE_EXISTING);
+		} catch (UnsupportedOperationException e) {
+			Files.write(keyfilePath, content);
+		}
 
 		return new Address(walletFile.getAddress(), this.networkId);
+	}
+
+	private static String unlockedKey(Address address) {
+		return address.getHexAddress().toLowerCase();
 	}
 	
 	/**
@@ -232,7 +252,7 @@ public class AccountManager {
 			Files.delete(file.normalize());
 		}
 		
-		this.unlocked.remove(hexAddress);
+		this.unlocked.remove(unlockedKey(address));
 		
 		return true;
 	}
@@ -309,7 +329,7 @@ public class AccountManager {
 			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.empty());
 		}
 		
-		this.unlocked.put(hexAddress, item);
+		this.unlocked.put(unlockedKey(address), item);
 		
 		return true;
 	}
@@ -320,7 +340,7 @@ public class AccountManager {
 	 * @return <code>true</code> if the specified account has already been unlocked and not expired. Otherwise, <code>false</code>.
 	 */
 	public boolean lock(Address address) {
-		UnlockedItem item = this.unlocked.remove(address.getHexAddress());
+		UnlockedItem item = this.unlocked.remove(unlockedKey(address));
 		return item != null && !item.expired();
 	}
 	
@@ -339,7 +359,7 @@ public class AccountManager {
 	}
 	
 	private ECKeyPair getEcKeyPair(Address cfxAddress, String... password) throws IOException, CipherException {
-		String address = cfxAddress.getHexAddress();
+		String address = unlockedKey(cfxAddress);
 		UnlockedItem item = this.unlocked.get(address);
 		
 		if (password == null || password.length == 0 || password[0] == null || password[0].isEmpty()) {	
