@@ -58,16 +58,102 @@ public class StructuredDataEncoder {
         final Pattern integerTypePattern = Pattern.compile(integerTypeRegex);
 
         // The types are fixed once the message is parsed, so each type hash is computed only once
+        private final Map<String, List<StructuredData.Entry>> typesSnapshot;
         private final Map<String, byte[]> typeHashes = new ConcurrentHashMap<>();
 
         public StructuredDataEncoder(String jsonMessageInString) throws IOException, RuntimeException {
             // Parse String Message into object and validate
             this.jsonMessageObject = parseJSONMessage(jsonMessageInString);
+            this.typesSnapshot = snapshotTypes(this.jsonMessageObject.getTypes());
+        }
+
+        private static Map<String, List<StructuredData.Entry>> snapshotTypes(
+                Map<String, List<StructuredData.Entry>> types) {
+            Map<String, List<StructuredData.Entry>> copy = new HashMap<>(types.size());
+            for (Map.Entry<String, List<StructuredData.Entry>> entry : types.entrySet()) {
+                copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(entry.getValue())));
+            }
+            return Collections.unmodifiableMap(copy);
+        }
+
+        private static boolean isValidIdentifier(String s) {
+            if (s == null || s.isEmpty()) {
+                return false;
+            }
+            char first = s.charAt(0);
+            if (!((first >= 'a' && first <= 'z')
+                    || (first >= 'A' && first <= 'Z')
+                    || first == '_'
+                    || first == '$')) {
+                return false;
+            }
+            for (int i = 1; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (!((c >= 'a' && c <= 'z')
+                        || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || c == '_'
+                        || c == '$')) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean hasValidArraySuffix(String type, int bracketStart) {
+            int len = type.length();
+            if (bracketStart < 0 || bracketStart >= len) {
+                return false;
+            }
+            int i = bracketStart;
+            while (i < len) {
+                if (type.charAt(i) != '[') {
+                    return false;
+                }
+                i++;
+                if (i < len && type.charAt(i) != ']') {
+                    char firstDigit = type.charAt(i);
+                    if (firstDigit < '1' || firstDigit > '9') {
+                        return false;
+                    }
+                    i++;
+                    while (i < len && type.charAt(i) >= '0' && type.charAt(i) <= '9') {
+                        i++;
+                    }
+                }
+                if (i >= len || type.charAt(i) != ']') {
+                    return false;
+                }
+                i++;
+            }
+            return true;
+        }
+
+        private static boolean isValidType(String type) {
+            if (type == null || type.isEmpty()) {
+                return false;
+            }
+            int bracketPos = type.indexOf('[');
+            if (bracketPos < 0) {
+                return isValidIdentifier(type);
+            }
+            return isValidIdentifier(type.substring(0, bracketPos))
+                    && hasValidArraySuffix(type, bracketPos);
+        }
+
+        private static boolean isArrayType(String type) {
+            if (type == null || type.isEmpty()) {
+                return false;
+            }
+            int bracketPos = type.indexOf('[');
+            return bracketPos > 0
+                    && isValidIdentifier(type.substring(0, bracketPos))
+                    && hasValidArraySuffix(type, bracketPos);
         }
 
         public Set<String> getDependencies(String primaryType) {
             // Find all the dependencies of a type
-            HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
+            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
             Set<String> deps = new HashSet<>();
 
             if (!types.containsKey(primaryType)) {
@@ -85,7 +171,7 @@ public class StructuredDataEncoder {
                 for (StructuredData.Entry entry : types.get(structName)) {
                     String declarationFieldTypeName = entry.getType();
                     String baseDeclarationTypeName =
-                            arrayTypePattern.matcher(declarationFieldTypeName).find()
+                            isArrayType(declarationFieldTypeName)
                                     ? declarationFieldTypeName.substring(
                                     0, declarationFieldTypeName.indexOf('['))
                                     : declarationFieldTypeName;
@@ -105,7 +191,7 @@ public class StructuredDataEncoder {
         }
 
         public String encodeStruct(String structName) {
-            HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
+            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
 
             return types.get(structName).stream()
                     .map(entry -> entry.getType() + " " + entry.getName())
@@ -140,17 +226,21 @@ public class StructuredDataEncoder {
         public List<Integer> getArrayDimensionsFromDeclaration(String declaration) {
             // Get the dimensions which were declared in Schema.
             // If any dimension is empty, then it's value is set to -1.
-            Matcher arrayTypeMatcher = arrayTypePattern.matcher(declaration);
-            arrayTypeMatcher.find();
-            Matcher dimensionTypeMatcher = arrayDimensionPattern.matcher(declaration);
             List<Integer> dimensions = new ArrayList<>();
-            while (dimensionTypeMatcher.find()) {
-                String currentDimension = dimensionTypeMatcher.group(1);
-                if (currentDimension == null) {
-                    dimensions.add(Integer.parseInt("-1"));
+            if (!isArrayType(declaration)) {
+                return dimensions;
+            }
+            int i = declaration.indexOf('[');
+            int len = declaration.length();
+            while (i < len) {
+                int close = declaration.indexOf(']', i + 1);
+                String currentDimension = declaration.substring(i + 1, close);
+                if (currentDimension.isEmpty()) {
+                    dimensions.add(-1);
                 } else {
                     dimensions.add(Integer.parseInt(currentDimension));
                 }
+                i = close + 1;
             }
 
             return dimensions;
@@ -221,14 +311,41 @@ public class StructuredDataEncoder {
             return flattenedArray;
         }
 
-        /** Reject values that do not fit the declared type, e.g. -1 as uint256 would encode as 2^256-1. */
-        private void checkIntegerRange(String type, BigInteger value) {
+        private int parseIntegerBitWidth(String type) {
             Matcher matcher = integerTypePattern.matcher(type);
             if (!matcher.matches()) {
                 throw new RuntimeException("Invalid integer type " + type);
             }
-            boolean unsigned = !matcher.group(1).isEmpty();
-            int bits = matcher.group(2).isEmpty() ? 256 : Integer.parseInt(matcher.group(2));
+            String widthStr = matcher.group(2);
+            if (widthStr.isEmpty()) {
+                return 256;
+            }
+            if (widthStr.startsWith("0") || widthStr.length() > 3) {
+                throw new RuntimeException("Invalid integer type " + type);
+            }
+            int bits = Integer.parseInt(widthStr);
+            if (bits < 8 || bits > 256 || bits % 8 != 0) {
+                throw new RuntimeException("Invalid integer type " + type);
+            }
+            return bits;
+        }
+
+        private static int parseFixedBytesLength(String type) {
+            String lenStr = type.substring(5);
+            if (lenStr.startsWith("0")) {
+                throw new RuntimeException("Invalid bytes type " + type);
+            }
+            int len = Integer.parseInt(lenStr);
+            if (len < 1 || len > MAX_BYTE_LENGTH) {
+                throw new RuntimeException("Invalid bytes type " + type);
+            }
+            return len;
+        }
+
+        /** Reject values that do not fit the declared type, e.g. -1 as uint256 would encode as 2^256-1. */
+        private void checkIntegerRange(String type, BigInteger value) {
+            int bits = parseIntegerBitWidth(type);
+            boolean unsigned = type.startsWith("u");
             // bitLength excludes the sign bit
             boolean inRange =
                     unsigned
@@ -281,14 +398,14 @@ public class StructuredDataEncoder {
                     if (!(data instanceof String)) {
                         throw new RuntimeException("Invalid bytes value: " + data);
                     }
-                    hashBytes = sha3(Numeric.hexStringToByteArray((String) data));
+                    hashBytes = sha3(parseHexBytes((String) data));
                 } else if (bytesTypePattern.matcher(baseType).find()) {
                     if (!(data instanceof String)) {
                         throw new RuntimeException("Invalid " + baseType + " value: " + data);
                     }
-                    byte[] raw = Numeric.hexStringToByteArray((String) data);
-                    int expectedLen = Integer.parseInt(baseType.substring(5));
-                    if (expectedLen < 1 || expectedLen > MAX_BYTE_LENGTH || raw.length > expectedLen) {
+                    byte[] raw = parseHexBytes((String) data);
+                    int expectedLen = parseFixedBytesLength(baseType);
+                    if (raw.length != expectedLen) {
                         throw new RuntimeException("Invalid " + baseType + " length: " + raw.length);
                     }
                     hashBytes = new byte[MAX_BYTE_LENGTH];
@@ -338,9 +455,9 @@ public class StructuredDataEncoder {
                     throw new RuntimeException("Array element cannot be null for type " + elementType);
                 }
                 byte[] encodedItem;
-                if (arrayTypePattern.matcher(elementType).find()) {
+                if (isArrayType(elementType)) {
                     encodedItem = encodeArray(elementType, item);
-                } else if (jsonMessageObject.getTypes().containsKey(elementType)) {
+                } else if (typesSnapshot.containsKey(elementType)) {
                     encodedItem = sha3(encodeData(elementType, (HashMap<String, Object>) item));
                 } else {
                     encodedItem = convertToEncodedItem(elementType, item);
@@ -354,7 +471,7 @@ public class StructuredDataEncoder {
         @SuppressWarnings("unchecked")
         public byte[] encodeData(String primaryType, HashMap<String, Object> data)
                 throws RuntimeException {
-            HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
+            Map<String, List<StructuredData.Entry>> types = typesSnapshot;
 
             List<String> encTypes = new ArrayList<>();
             List<Object> encValues = new ArrayList<>();
@@ -380,7 +497,7 @@ public class StructuredDataEncoder {
                     encValues.add(hashedValue);
                 } else if (field.getType().equals("bytes")) {
                     encTypes.add(("bytes32"));
-                    encValues.add(sha3(Numeric.hexStringToByteArray((String) value)));
+                    encValues.add(sha3(parseHexBytes((String) value)));
                 } else if (types.containsKey(field.getType())) {
                     // User Defined Type
                     byte[] hashedValue =
@@ -389,8 +506,8 @@ public class StructuredDataEncoder {
                     encValues.add(hashedValue);
                 } else if (bytesTypePattern.matcher(field.getType()).find()) {
                     encTypes.add(field.getType());
-                    encValues.add(Numeric.hexStringToByteArray((String) value));
-                } else if (arrayTypePattern.matcher(field.getType()).find()) {
+                    encValues.add(parseHexBytes((String) value));
+                } else if (isArrayType(field.getType())) {
                     byte[] hashedValue = encodeArray(field.getType(), value);
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
@@ -502,29 +619,40 @@ public class StructuredDataEncoder {
 
         public void validateStructuredData(StructuredData.CIP23Message jsonMessageObject)
                 throws RuntimeException {
+            HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
             String primaryType = jsonMessageObject.getPrimaryType();
-            if (primaryType == null || !jsonMessageObject.getTypes().containsKey(primaryType)) {
+            if (primaryType == null || types == null || !types.containsKey(primaryType)) {
                 throw new RuntimeException(
                         String.format("Primary type %s is not defined in types", primaryType));
             }
-            for (String structName : jsonMessageObject.getTypes().keySet()) {
+            for (String structName : types.keySet()) {
                 // Struct names are part of the hashed type string, so anything but a plain identifier
                 // could imitate the type string of another struct
-                if (!identifierPattern.matcher(structName).matches()) {
+                if (!isValidIdentifier(structName)) {
                     throw new RuntimeException(String.format("Invalid Struct Name %s", structName));
                 }
-                List<StructuredData.Entry> fields = jsonMessageObject.getTypes().get(structName);
+                List<StructuredData.Entry> fields = types.get(structName);
                 for (StructuredData.Entry entry : fields) {
-                    if (!identifierPattern.matcher(entry.getName()).matches()) {
+                    if (!isValidIdentifier(entry.getName())) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format(
                                         "Invalid Identifier %s in %s", entry.getName(), structName));
                     }
-                    if (!typePattern.matcher(entry.getType()).matches()) {
+                    if (!isValidType(entry.getType())) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format("Invalid Type %s in %s", entry.getType(), structName));
+                    }
+                    String fieldType = entry.getType();
+                    int bracketPos = fieldType.indexOf('[');
+                    String baseType = bracketPos >= 0 ? fieldType.substring(0, bracketPos) : fieldType;
+                    if (!types.containsKey(baseType)) {
+                        if (integerTypePattern.matcher(baseType).matches()) {
+                            parseIntegerBitWidth(baseType);
+                        } else if (bytesTypePattern.matcher(baseType).matches()) {
+                            parseFixedBytesLength(baseType);
+                        }
                     }
                 }
             }
@@ -566,6 +694,17 @@ public class StructuredDataEncoder {
         @SuppressWarnings("unchecked")
         public byte[] hashStructuredData() throws RuntimeException {
             return sha3(getStructuredData());
+        }
+
+        private static byte[] parseHexBytes(String inputValue) {
+            if (inputValue == null) {
+                throw new IllegalArgumentException("Input value cannot be null");
+            }
+            String clean = Numeric.cleanHexPrefix(inputValue);
+            if (!clean.matches("[0-9a-fA-F]*")) {
+                throw new IllegalArgumentException("Invalid hex string: " + inputValue);
+            }
+            return Numeric.hexStringToByteArray(inputValue);
         }
 
         private static byte[] convertArgToBytes(String inputValue) throws Exception {

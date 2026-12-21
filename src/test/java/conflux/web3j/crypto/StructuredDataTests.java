@@ -506,4 +506,58 @@ public class StructuredDataTests {
         assertEquals("0xe96151c263045198d9467407b198e7a404990e044157446e94f6b679e79f7a3b", hashItems("int8[]", "[-128,127]"));
     }
 
+    @Test
+    public void testBytesAndFixedBytesValidation() throws IOException {
+        assertThrows(RuntimeException.class, () -> hashItems("bytes[]", "[\"0xgg\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0xgg\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes", "\"0xgg\""));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes2", "\"0xgg\""));
+        // Short fixed-width bytesN element must be rejected just like scalar bytesN
+        assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x12\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x123456\"]"));
+        // Exact length succeeds
+        hashItems("bytes2[]", "[\"0x1234\"]");
+    }
+
+    @Test
+    public void testInvalidIntegerAndFixedBytesWidthsRejectedInSchema() {
+        assertThrows(RuntimeException.class, () -> hashItems("uint7[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint264[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("int0[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint08[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("uint7", "1"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes0[]", "[]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes33[]", "[]"));
+    }
+
+    @Test
+    public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
+        String manyDims = "uint8" + repeat("[]", 5000);
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"},{\"name\":\"version\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"items\",\"type\":\"" + manyDims + "\"}]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\",\"version\":\"1\"},"
+                + "\"message\":{\"items\":[]}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        assertEquals(5000, encoder.getArrayDimensionsFromDeclaration(manyDims).size());
+        encoder.hashStructuredData();
+    }
+
+    @Test
+    public void testSchemaMutationAfterConstructionDoesNotAffectHashing() throws IOException {
+        StructuredDataEncoder encoder = new StructuredDataEncoder(jsonMessageString);
+        byte[] before = encoder.hashStructuredData();
+
+        // Mutate backing types map and field list after first hash
+        encoder.jsonMessageObject.getTypes().get("Mail").add(new StructuredData.Entry("extra", "uint256"));
+        encoder.jsonMessageObject.getTypes().get("Person").clear();
+
+        byte[] after = encoder.hashStructuredData();
+        assertEquals(Numeric.toHexString(before), Numeric.toHexString(after));
+    }
+
 }
