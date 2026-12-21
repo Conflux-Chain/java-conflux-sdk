@@ -40,15 +40,21 @@ public class Sign {
 
         int v = Byte.toUnsignedInt(sd.getV()[0]);
         int recId = v >= 27 ? v - 27 : v;
-        if (recId < 0 || recId > 3) {
+        if (recId > 3) {
+            return null;
+        }
+
+        BigInteger r = new BigInteger(1, sd.getR());
+        BigInteger s = new BigInteger(1, sd.getS());
+        BigInteger curveN = org.web3j.crypto.Sign.CURVE_PARAMS.getN();
+        if (r.signum() <= 0 || r.compareTo(curveN) >= 0 || s.signum() <= 0 || s.compareTo(curveN) >= 0) {
             return null;
         }
 
         BigInteger publicKey =
                 org.web3j.crypto.Sign.recoverFromSignature(
                         recId,
-                        new ECDSASignature(
-                                new BigInteger(1, sd.getR()), new BigInteger(1, sd.getS())),
+                        new ECDSASignature(r, s),
                         data);
 
         if (publicKey == null) {

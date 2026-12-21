@@ -104,4 +104,23 @@ public class ECRecoverTest {
                 new byte[]{4}, sign.getR(), sign.getS());
         assertNull(conflux.web3j.crypto.Sign.recoverSignature(outOfRangeV, msgHash, null));
     }
+
+    @Test
+    public void testRecoverSignatureRejectsInvalidRS() {
+        String message = "v0G9u7huK4mJb2K1";
+        byte[] msgHash = conflux.web3j.crypto.Sign.getConfluxMessageHash(message.getBytes());
+        Sign.SignatureData sign = conflux.web3j.crypto.Sign.signPrefixedMessage(message.getBytes(), SampleKeys.KEY_PAIR);
+
+        byte[] zero32 = new byte[32];
+        byte[] curveN = Sign.CURVE_PARAMS.getN().toByteArray();
+
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(
+                new Sign.SignatureData(sign.getV(), sign.getR(), zero32), msgHash, null));
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(
+                new Sign.SignatureData(sign.getV(), zero32, sign.getS()), msgHash, null));
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(
+                new Sign.SignatureData(sign.getV(), curveN, sign.getS()), msgHash, null));
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(
+                new Sign.SignatureData(sign.getV(), sign.getR(), curveN), msgHash, null));
+    }
 }
