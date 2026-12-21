@@ -33,11 +33,12 @@ public class Sign {
     }
 
     public static String recoverSignature(SignatureData sd, byte[] data, String address) {
-        if (sd == null || data == null || sd.getV() == null || sd.getV().length == 0) {
+        if (sd == null || data == null || sd.getV() == null || sd.getV().length != 1
+                || sd.getR() == null || sd.getS() == null) {
             return null;
         }
 
-        int v = new BigInteger(1, sd.getV()).intValue();
+        int v = Byte.toUnsignedInt(sd.getV()[0]);
         int recId = v >= 27 ? v - 27 : v;
         if (recId < 0 || recId > 3) {
             return null;

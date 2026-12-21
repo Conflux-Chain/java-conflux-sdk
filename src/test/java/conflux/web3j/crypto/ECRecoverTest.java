@@ -84,4 +84,24 @@ public class ECRecoverTest {
         assertEquals(expected, conflux.web3j.crypto.Sign.recoverSignature(sign, msgHash, null));
         assertNull(conflux.web3j.crypto.Sign.recoverSignature(sign, msgHash, "0x1000000000000000000000000000000000000001"));
     }
+
+    @Test
+    public void testRecoverSignatureRejectsMultiByteOrOutOfRangeV() {
+        String message = "v0G9u7huK4mJb2K1";
+        byte[] msgHash = conflux.web3j.crypto.Sign.getConfluxMessageHash(message.getBytes());
+        Sign.SignatureData sign = conflux.web3j.crypto.Sign.signPrefixedMessage(message.getBytes(), SampleKeys.KEY_PAIR);
+
+        byte validV = sign.getV()[0];
+        Sign.SignatureData overflowV = new Sign.SignatureData(
+                new byte[]{1, 0, 0, 0, validV}, sign.getR(), sign.getS());
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(overflowV, msgHash, null));
+
+        Sign.SignatureData multiByteV = new Sign.SignatureData(
+                new byte[]{0, validV}, sign.getR(), sign.getS());
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(multiByteV, msgHash, null));
+
+        Sign.SignatureData outOfRangeV = new Sign.SignatureData(
+                new byte[]{4}, sign.getR(), sign.getS());
+        assertNull(conflux.web3j.crypto.Sign.recoverSignature(outOfRangeV, msgHash, null));
+    }
 }
