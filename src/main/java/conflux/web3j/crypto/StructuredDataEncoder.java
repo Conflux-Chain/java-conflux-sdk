@@ -8,7 +8,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -52,6 +53,8 @@ public class StructuredDataEncoder {
             int remainingWords = MAX_ENCODED_WORDS;
             long remainingInputBytes = MAX_DYNAMIC_INPUT_BYTES;
             final Set<String> chargedTypes = new HashSet<>();
+            private CharsetEncoder utf8Encoder;
+            private ByteBuffer utf8Buffer;
 
             void consumeWords(int count) {
                 if (count > remainingWords) {
@@ -65,6 +68,28 @@ public class StructuredDataEncoder {
                     throw new RuntimeException("Structured data exceeds maximum dynamic input size");
                 }
                 remainingInputBytes -= count;
+            }
+
+            CharsetEncoder getUtf8Encoder() {
+                if (utf8Encoder == null) {
+                    utf8Encoder =
+                            StandardCharsets.UTF_8
+                                    .newEncoder()
+                                    .onMalformedInput(CodingErrorAction.REPORT)
+                                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+                } else {
+                    utf8Encoder.reset();
+                }
+                return utf8Encoder;
+            }
+
+            ByteBuffer getUtf8Buffer() {
+                if (utf8Buffer == null) {
+                    utf8Buffer = ByteBuffer.allocate(8192);
+                } else {
+                    utf8Buffer.clear();
+                }
+                return utf8Buffer;
             }
         }
 
@@ -487,7 +512,8 @@ public class StructuredDataEncoder {
                             ? value.signum() >= 0 && value.bitLength() <= bits
                             : value.bitLength() <= bits - 1;
             if (!inRange) {
-                throw new RuntimeException("Value " + value + " is out of range for type " + type);
+                throw new RuntimeException(
+                        "Value with " + value.bitLength() + " bits is out of range for type " + type);
             }
         }
 
@@ -508,21 +534,42 @@ public class StructuredDataEncoder {
             if (str.length() > budget.remainingInputBytes) {
                 throw new RuntimeException("Structured data exceeds maximum dynamic input size");
             }
-            ByteBuffer encoded;
-            try {
-                encoded =
-                        StandardCharsets.UTF_8
-                                .newEncoder()
-                                .onMalformedInput(CodingErrorAction.REPORT)
-                                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                                .encode(CharBuffer.wrap(str));
-            } catch (CharacterCodingException e) {
-                throw new IllegalArgumentException("Invalid UTF-16 string", e);
-            }
-            int len = encoded.remaining();
-            budget.consumeInputBytes(len);
+            CharsetEncoder encoder = budget.getUtf8Encoder();
+            ByteBuffer out = budget.getUtf8Buffer();
+            CharBuffer in = CharBuffer.wrap(str);
             Keccak.Digest256 digest = new Keccak.Digest256();
-            digest.update(encoded.array(), encoded.arrayOffset() + encoded.position(), len);
+            while (true) {
+                CoderResult cr = encoder.encode(in, out, true);
+                if (cr.isMalformed() || cr.isUnmappable()) {
+                    throw new IllegalArgumentException("Invalid UTF-16 string");
+                }
+                out.flip();
+                int len = out.remaining();
+                if (len > 0) {
+                    budget.consumeInputBytes(len);
+                    digest.update(out.array(), 0, len);
+                }
+                out.clear();
+                if (cr.isUnderflow()) {
+                    break;
+                }
+            }
+            while (true) {
+                CoderResult cr = encoder.flush(out);
+                if (cr.isMalformed() || cr.isUnmappable()) {
+                    throw new IllegalArgumentException("Invalid UTF-16 string");
+                }
+                out.flip();
+                int len = out.remaining();
+                if (len > 0) {
+                    budget.consumeInputBytes(len);
+                    digest.update(out.array(), 0, len);
+                }
+                out.clear();
+                if (cr.isUnderflow()) {
+                    break;
+                }
+            }
             return digest.digest();
         }
 
@@ -694,24 +741,31 @@ public class StructuredDataEncoder {
                 }
 
                 if (frame.dimIndex > 0) {
-                    if (stack.size() >= MAX_ARRAY_DEPTH) {
-                        throw new RuntimeException("Structured data exceeds maximum array nesting depth");
-                    }
                     int childDimIndex = frame.dimIndex - 1;
                     List<Object> childItems =
                             asValidatedArrayList(arrayType, dimensions[childDimIndex], item);
                     budget.consumeWords(childItems.size());
                     stack.push(new ArrayFrame(childDimIndex, childItems));
                 } else {
-                    byte[] encodedItem =
-                            elementStruct != null
-                                    ? sha3(
-                                            encodeData(
-                                                    elementStruct,
-                                                    (HashMap<String, Object>) item,
-                                                    budget,
-                                                    structDepth + 1))
-                                    : convertToEncodedItem(baseType, item, budget);
+                    byte[] encodedItem;
+                    if (elementStruct != null) {
+                        if (!(item instanceof HashMap)) {
+                            throw new RuntimeException(
+                                    "Expected struct object for type "
+                                            + elementStruct.name
+                                            + ", got "
+                                            + describeValueType(item));
+                        }
+                        encodedItem =
+                                sha3(
+                                        encodeData(
+                                                elementStruct,
+                                                (HashMap<String, Object>) item,
+                                                budget,
+                                                structDepth + 1));
+                    } else {
+                        encodedItem = convertToEncodedItem(baseType, item, budget);
+                    }
                     frame.update(encodedItem);
                 }
             }
@@ -742,6 +796,9 @@ public class StructuredDataEncoder {
                 EncodeBudget budget,
                 int structDepth)
                 throws RuntimeException {
+            if (data == null) {
+                throw new RuntimeException("Struct data cannot be null for type " + struct.name);
+            }
             if (structDepth > MAX_STRUCT_DEPTH) {
                 throw new RuntimeException("Structured data exceeds maximum struct nesting depth");
             }
@@ -767,9 +824,17 @@ public class StructuredDataEncoder {
                 }
 
                 if (field.type.equals("string")) {
+                    if (!(value instanceof String)) {
+                        throw new RuntimeException(
+                                "Invalid string value of type: " + describeValueType(value));
+                    }
                     encTypes.add("bytes32");
                     encValues.add(hashUtf8String((String) value, budget));
                 } else if (field.type.equals("bytes")) {
+                    if (!(value instanceof String)) {
+                        throw new RuntimeException(
+                                "Invalid bytes value of type: " + describeValueType(value));
+                    }
                     String str = (String) value;
                     budget.consumeInputBytes(str.length());
                     encTypes.add(("bytes32"));
@@ -779,6 +844,13 @@ public class StructuredDataEncoder {
                     encValues.add(encodeAddressValue(value, budget));
                 } else if (!field.isArray && field.structTarget != null) {
                     // User Defined Type
+                    if (!(value instanceof HashMap)) {
+                        throw new RuntimeException(
+                                "Expected struct object for type "
+                                        + field.structTarget.name
+                                        + ", got "
+                                        + describeValueType(value));
+                    }
                     byte[] hashedValue =
                             sha3(
                                     encodeData(
@@ -789,6 +861,10 @@ public class StructuredDataEncoder {
                     encTypes.add("bytes32");
                     encValues.add(hashedValue);
                 } else if (field.fixedBytesLength > 0) {
+                    if (!(value instanceof String)) {
+                        throw new RuntimeException(
+                                "Invalid " + field.type + " value of type: " + describeValueType(value));
+                    }
                     encTypes.add(field.type);
                     encValues.add(parseFixedHexBytes((String) value, field.fixedBytesLength));
                 } else if (field.isArray) {
@@ -1050,11 +1126,16 @@ public class StructuredDataEncoder {
             byte[] domainHash = hashDomain(budget);
             baos.write(domainHash, 0, domainHash.length);
 
+            Object message = jsonMessageObject.getMessage();
+            if (!(message instanceof HashMap)) {
+                throw new RuntimeException(
+                        "Message must be a struct object, got " + describeValueType(message));
+            }
             byte[] dataHash =
                     sha3(
                             encodeData(
                                     jsonMessageObject.getPrimaryType(),
-                                    (HashMap<String, Object>) jsonMessageObject.getMessage(),
+                                    (HashMap<String, Object>) message,
                                     budget,
                                     0));
             baos.write(dataHash, 0, dataHash.length);
@@ -1071,9 +1152,15 @@ public class StructuredDataEncoder {
             if (inputValue == null) {
                 throw new IllegalArgumentException("Input value cannot be null");
             }
-            String clean = Numeric.cleanHexPrefix(inputValue);
-            if (clean.length() % 2 != 0 || !clean.matches("[0-9a-fA-F]*")) {
-                throw new IllegalArgumentException("Invalid hex string: " + inputValue);
+            int prefixLen = Numeric.containsHexPrefix(inputValue) ? 2 : 0;
+            int digitLen = inputValue.length() - prefixLen;
+            if (digitLen % 2 != 0) {
+                throw new IllegalArgumentException("Invalid hex string length: " + digitLen);
+            }
+            for (int i = prefixLen; i < inputValue.length(); i++) {
+                if (Character.digit(inputValue.charAt(i), 16) < 0) {
+                    throw new IllegalArgumentException("Invalid hex character at index " + i);
+                }
             }
             return Numeric.hexStringToByteArray(inputValue);
         }
@@ -1082,10 +1169,23 @@ public class StructuredDataEncoder {
             if (inputValue == null) {
                 throw new IllegalArgumentException("Input value cannot be null");
             }
-            String clean = Numeric.cleanHexPrefix(inputValue);
-            if (clean.length() != expectedLen * 2 || !clean.matches("[0-9a-fA-F]*")) {
+            int prefixLen = Numeric.containsHexPrefix(inputValue) ? 2 : 0;
+            int digitLen = inputValue.length() - prefixLen;
+            int expectedDigits = expectedLen * 2;
+            if (digitLen != expectedDigits) {
                 throw new IllegalArgumentException(
-                        "Invalid bytes" + expectedLen + " hex string: " + inputValue);
+                        "Invalid bytes"
+                                + expectedLen
+                                + " hex length: expected "
+                                + expectedDigits
+                                + " digits, got "
+                                + digitLen);
+            }
+            for (int i = prefixLen; i < inputValue.length(); i++) {
+                if (Character.digit(inputValue.charAt(i), 16) < 0) {
+                    throw new IllegalArgumentException(
+                            "Invalid bytes" + expectedLen + " hex character at index " + i);
+                }
             }
             return Numeric.hexStringToByteArray(inputValue);
         }

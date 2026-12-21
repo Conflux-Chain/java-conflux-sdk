@@ -586,6 +586,27 @@ public class StructuredDataTests {
     }
 
     @Test
+    public void testNullMessageRejectedEvenForEmptyPrimaryStruct() throws IOException {
+        String missingMsg = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],\"Msg\":[]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"}}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(missingMsg);
+        assertThrows(RuntimeException.class, encoder::hashStructuredData);
+        assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", null));
+    }
+
+    @Test
+    public void testHugeBigIntegerRejectedQuicklyWithoutDecimalFormatting() throws IOException {
+        String json = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"n\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"},\"message\":{\"n\":1}}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("n", BigInteger.ONE.shiftLeft(1_000_000));
+        assertTimeoutPreemptively(Duration.ofSeconds(2),
+                () -> assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", msg)));
+    }
+
+    @Test
     public void testReservedPrimitiveStructNamesRejected() {
         assertThrows(RuntimeException.class, () -> hashMsg(
                 "\"string\":[{\"name\":\"v\",\"type\":\"uint256\"}],\"Msg\":[{\"name\":\"a\",\"type\":\"string\"},{\"name\":\"b\",\"type\":\"string[]\"}]",
