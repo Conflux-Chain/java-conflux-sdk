@@ -7,12 +7,15 @@ import org.web3j.utils.Numeric;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.math.BigInteger;
 import java.nio.file.Paths;
+import java.time.Duration;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 public class StructuredDataTests {
     private static String jsonMessageString;
@@ -444,6 +447,63 @@ public class StructuredDataTests {
                 hashItems("uint256", "null"));
         assertEquals("0xdde2b91ff5b1ae25f1489f81a8b5c6721319a360fad666e66daa332c3cf5ef23",
                 hashItems("address", "null"));
+    }
+
+    private static String repeat(String text, int times) {
+        return String.join("", Collections.nCopies(times, text));
+    }
+
+    @Test
+    public void testMalformedArrayTypeRejectedQuickly() {
+        String types = "\"Msg\":[{\"name\":\"a\",\"type\":\"a[" + repeat("1", 60) + "\"}]";
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> hashMsg(types, "{}")));
+    }
+
+    @Test
+    public void testLargeTypeGraphHashedQuickly() {
+        int size = 1000;
+        String fields = repeat("{\"name\":\"f\",\"type\":\"%s\"},", size);
+        String types = "\"Msg\":[{\"name\":\"items\",\"type\":\"A[]\"}],"
+                + "\"A\":[" + fields.replace("%s", "B") + "{\"name\":\"g\",\"type\":\"B\"}],"
+                + "\"B\":[" + fields.replace("%s", "uint8") + "{\"name\":\"g\",\"type\":\"uint8\"}]";
+        String message = "{\"items\":[" + repeat("{},", size) + "{}]}";
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> hashMsg(types, message));
+    }
+
+    @Test
+    public void testStructNamesMustBeIdentifiers() {
+        // Would otherwise hash like Order(Inner a,uint256 amount)Inner(uint256 x,uint256 y)
+        String forged = "Order(Inner a,uint256 amount)Inner";
+        String json = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"%s\":[{\"name\":\"x\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"%s\",\"domain\":{\"name\":\"demo\"},\"message\":{\"x\":1}}";
+        assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(String.format(json, forged, forged)));
+        assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(String.format(json, "Msg", "Other")));
+        assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(String.format(json, "Msg\\n", "Msg\\n")));
+    }
+
+    @Test
+    public void testStructWithoutFields() throws IOException {
+        assertEquals("0x89422453437b80d193a292b84511aecfdfa9742cb1c8a372b977b53ea8e9a419", hashMsg("\"Msg\":[]", "{}"));
+    }
+
+    @Test
+    public void testIntegerRange() throws IOException {
+        String max = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE).toString();
+        String half = BigInteger.ONE.shiftLeft(255).toString();
+        for (String wrap : new String[] {"%s", "[%s]"}) {
+            String suffix = wrap.equals("%s") ? "" : "[]";
+            assertThrows(RuntimeException.class, () -> hashItems("uint256" + suffix, String.format(wrap, "\"-1\"")));
+            assertThrows(RuntimeException.class, () -> hashItems("uint8" + suffix, String.format(wrap, "256")));
+            assertThrows(RuntimeException.class, () -> hashItems("int256" + suffix, String.format(wrap, "\"" + half + "\"")));
+            assertThrows(RuntimeException.class, () -> hashItems("int8" + suffix, String.format(wrap, "-129")));
+            hashItems("uint256" + suffix, String.format(wrap, "\"" + max + "\""));
+            hashItems("int256" + suffix, String.format(wrap, "\"-" + half + "\""));
+            hashItems("int8" + suffix, String.format(wrap, "-128"));
+            hashItems("uint8" + suffix, String.format(wrap, "255"));
+        }
+        assertEquals("0xe96151c263045198d9467407b198e7a404990e044157446e94f6b679e79f7a3b", hashItems("int8[]", "[-128,127]"));
     }
 
 }

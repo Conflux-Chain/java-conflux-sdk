@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -47,11 +48,17 @@ public class StructuredDataEncoder {
 
         // Fields of Entry Objects need to follow a regex pattern
         // Type Regex matches to a valid name or an array declaration.
-        final String typeRegex = "^[a-zA-Z_$][a-zA-Z_$0-9]*(\\[([1-9]\\d*)*\\])*$";
+        final String typeRegex = "^[a-zA-Z_$][a-zA-Z_$0-9]*(\\[([1-9]\\d*)?\\])*$";
         final Pattern typePattern = Pattern.compile(typeRegex);
         // Identifier Regex matches to a valid name, but can't be an array declaration.
         final String identifierRegex = "^[a-zA-Z_$][a-zA-Z_$0-9]*$";
         final Pattern identifierPattern = Pattern.compile(identifierRegex);
+
+        final String integerTypeRegex = "^(u?)int(\\d*)$";
+        final Pattern integerTypePattern = Pattern.compile(integerTypeRegex);
+
+        // The types are fixed once the message is parsed, so each type hash is computed only once
+        private final Map<String, byte[]> typeHashes = new ConcurrentHashMap<>();
 
         public StructuredDataEncoder(String jsonMessageInString) throws IOException, RuntimeException {
             // Parse String Message into object and validate
@@ -69,11 +76,11 @@ public class StructuredDataEncoder {
 
             List<String> remainingTypes = new ArrayList<>();
             remainingTypes.add(primaryType);
+            deps.add(primaryType);
 
             while (remainingTypes.size() > 0) {
                 String structName = remainingTypes.get(remainingTypes.size() - 1);
                 remainingTypes.remove(remainingTypes.size() - 1);
-                deps.add(structName);
 
                 for (StructuredData.Entry entry : types.get(structName)) {
                     String declarationFieldTypeName = entry.getType();
@@ -88,6 +95,7 @@ public class StructuredDataEncoder {
                         // Skip types which are already expanded
                     } else {
                         // Encountered a user defined type
+                        deps.add(baseDeclarationTypeName);
                         remainingTypes.add(baseDeclarationTypeName);
                     }
                 }
@@ -99,16 +107,9 @@ public class StructuredDataEncoder {
         public String encodeStruct(String structName) {
             HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
 
-            StringBuilder structRepresentation = new StringBuilder(structName + "(");
-            for (StructuredData.Entry entry : types.get(structName)) {
-                structRepresentation.append(String.format("%s %s,", entry.getType(), entry.getName()));
-            }
-            structRepresentation =
-                    new StringBuilder(
-                            structRepresentation.substring(0, structRepresentation.length() - 1));
-            structRepresentation.append(")");
-
-            return structRepresentation.toString();
+            return types.get(structName).stream()
+                    .map(entry -> entry.getType() + " " + entry.getName())
+                    .collect(Collectors.joining(",", structName + "(", ")"));
         }
 
         public String encodeType(String primaryType) {
@@ -129,7 +130,11 @@ public class StructuredDataEncoder {
         }
 
         public byte[] typeHash(String primaryType) {
-            return Numeric.hexStringToByteArray(sha3String(encodeType(primaryType)));
+            return typeHashes
+                    .computeIfAbsent(
+                            primaryType,
+                            type -> Numeric.hexStringToByteArray(sha3String(encodeType(type))))
+                    .clone();
         }
 
         public List<Integer> getArrayDimensionsFromDeclaration(String declaration) {
@@ -216,6 +221,24 @@ public class StructuredDataEncoder {
             return flattenedArray;
         }
 
+        /** Reject values that do not fit the declared type, e.g. -1 as uint256 would encode as 2^256-1. */
+        private void checkIntegerRange(String type, BigInteger value) {
+            Matcher matcher = integerTypePattern.matcher(type);
+            if (!matcher.matches()) {
+                throw new RuntimeException("Invalid integer type " + type);
+            }
+            boolean unsigned = !matcher.group(1).isEmpty();
+            int bits = matcher.group(2).isEmpty() ? 256 : Integer.parseInt(matcher.group(2));
+            // bitLength excludes the sign bit
+            boolean inRange =
+                    unsigned
+                            ? value.signum() >= 0 && value.bitLength() <= bits
+                            : value.bitLength() <= bits - 1;
+            if (!inRange) {
+                throw new RuntimeException("Value " + value + " is out of range for type " + type);
+            }
+        }
+
         private byte[] convertToEncodedItem(String baseType, Object data) {
             if (data == null) {
                 throw new RuntimeException("Array element cannot be null for type " + baseType);
@@ -225,6 +248,7 @@ public class StructuredDataEncoder {
                 if (baseType.toLowerCase().startsWith("uint")
                         || baseType.toLowerCase().startsWith("int")) {
                     BigInteger value = convertToBigInt(data);
+                    checkIntegerRange(baseType, value);
                     if (value.signum() >= 0) {
                         hashBytes = Numeric.toBytesPadded(value, MAX_BYTE_LENGTH);
                     } else {
@@ -374,7 +398,9 @@ public class StructuredDataEncoder {
                     encTypes.add(field.getType());
                     // convert to BigInteger for ABI constructor compatibility
                     try {
-                        encValues.add(convertToBigInt(value));
+                        BigInteger integer = convertToBigInt(value);
+                        checkIntegerRange(field.getType(), integer);
+                        encValues.add(integer);
                     } catch (NumberFormatException | NullPointerException e) {
                         encValues.add(
                                 value); // value null or failed to convert, fallback to add string as
@@ -388,6 +414,14 @@ public class StructuredDataEncoder {
 
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             for (int i = 0; i < encTypes.size(); i++) {
+                if (encTypes.get(i).equals("bytes32")
+                        && encValues.get(i) instanceof byte[]
+                        && ((byte[]) encValues.get(i)).length == MAX_BYTE_LENGTH) {
+                    // Already a full word, no need to look up an ABI class by reflection
+                    baos.write((byte[]) encValues.get(i), 0, MAX_BYTE_LENGTH);
+                    continue;
+                }
+
                 Class<Type> typeClazz = (Class<Type>) AbiTypes.getType(encTypes.get(i));
 
                 boolean atleastOneConstructorExistsForGivenParametersType = false;
@@ -468,16 +502,26 @@ public class StructuredDataEncoder {
 
         public void validateStructuredData(StructuredData.CIP23Message jsonMessageObject)
                 throws RuntimeException {
+            String primaryType = jsonMessageObject.getPrimaryType();
+            if (primaryType == null || !jsonMessageObject.getTypes().containsKey(primaryType)) {
+                throw new RuntimeException(
+                        String.format("Primary type %s is not defined in types", primaryType));
+            }
             for (String structName : jsonMessageObject.getTypes().keySet()) {
+                // Struct names are part of the hashed type string, so anything but a plain identifier
+                // could imitate the type string of another struct
+                if (!identifierPattern.matcher(structName).matches()) {
+                    throw new RuntimeException(String.format("Invalid Struct Name %s", structName));
+                }
                 List<StructuredData.Entry> fields = jsonMessageObject.getTypes().get(structName);
                 for (StructuredData.Entry entry : fields) {
-                    if (!identifierPattern.matcher(entry.getName()).find()) {
+                    if (!identifierPattern.matcher(entry.getName()).matches()) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format(
                                         "Invalid Identifier %s in %s", entry.getName(), structName));
                     }
-                    if (!typePattern.matcher(entry.getType()).find()) {
+                    if (!typePattern.matcher(entry.getType()).matches()) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format("Invalid Type %s in %s", entry.getType(), structName));
