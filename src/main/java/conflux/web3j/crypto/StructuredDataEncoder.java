@@ -6,6 +6,10 @@ import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -74,6 +78,18 @@ public class StructuredDataEncoder {
             }
         }
 
+        private static final class CompiledStruct {
+            final String name;
+            final List<CompiledField> fields;
+            final int encodedLength;
+
+            CompiledStruct(String name, List<CompiledField> fields, int encodedLength) {
+                this.name = name;
+                this.fields = fields;
+                this.encodedLength = encodedLength;
+            }
+        }
+
         private static final class CompiledField {
             final String name;
             final String type;
@@ -81,6 +97,7 @@ public class StructuredDataEncoder {
             final String arrayBaseType;
             final int[] arrayDimensions;
             final int fixedBytesLength;
+            CompiledStruct structTarget;
 
             CompiledField(StructuredData.Entry entry) {
                 this.name = entry.getName();
@@ -105,8 +122,7 @@ public class StructuredDataEncoder {
 
         // The types are fixed once the message is parsed, so each type hash is computed only once
         private final Map<String, List<StructuredData.Entry>> typesSnapshot;
-        private final Map<String, List<CompiledField>> compiledTypes;
-        private final Map<String, Integer> encodedStructLengths;
+        private final Map<String, CompiledStruct> compiledTypes;
         private final Map<String, CachedTypeHash> typeHashes = new ConcurrentHashMap<>();
 
         public StructuredDataEncoder(String jsonMessageInString) throws IOException, RuntimeException {
@@ -114,25 +130,6 @@ public class StructuredDataEncoder {
             this.jsonMessageObject = parseJSONMessage(jsonMessageInString);
             this.typesSnapshot = snapshotTypes(this.jsonMessageObject.getTypes());
             this.compiledTypes = compileTypes(this.typesSnapshot);
-            this.encodedStructLengths = computeEncodedStructLengths(this.typesSnapshot);
-        }
-
-        private static Map<String, Integer> computeEncodedStructLengths(
-                Map<String, List<StructuredData.Entry>> types) {
-            Map<String, Integer> lengths = new HashMap<>(types.size());
-            for (Map.Entry<String, List<StructuredData.Entry>> entry : types.entrySet()) {
-                List<StructuredData.Entry> fields = entry.getValue();
-                int len = entry.getKey().length() + 2; // name + "(" + ")"
-                for (int i = 0; i < fields.size(); i++) {
-                    StructuredData.Entry field = fields.get(i);
-                    len += field.getType().length() + 1 + field.getName().length();
-                    if (i > 0) {
-                        len += 1; // ","
-                    }
-                }
-                lengths.put(entry.getKey(), len);
-            }
-            return Collections.unmodifiableMap(lengths);
         }
 
         private static Map<String, List<StructuredData.Entry>> snapshotTypes(
@@ -144,15 +141,32 @@ public class StructuredDataEncoder {
             return Collections.unmodifiableMap(copy);
         }
 
-        private static Map<String, List<CompiledField>> compileTypes(
+        private static Map<String, CompiledStruct> compileTypes(
                 Map<String, List<StructuredData.Entry>> types) {
-            Map<String, List<CompiledField>> compiled = new HashMap<>(types.size());
+            Map<String, CompiledStruct> compiled = new HashMap<>(types.size());
             for (Map.Entry<String, List<StructuredData.Entry>> entry : types.entrySet()) {
-                List<CompiledField> fields = new ArrayList<>(entry.getValue().size());
-                for (StructuredData.Entry field : entry.getValue()) {
-                    fields.add(new CompiledField(field));
+                String structName = entry.getKey();
+                List<StructuredData.Entry> rawFields = entry.getValue();
+                List<CompiledField> fields = new ArrayList<>(rawFields.size());
+                int len = structName.length() + 2; // name + "(" + ")"
+                for (int i = 0; i < rawFields.size(); i++) {
+                    StructuredData.Entry rawField = rawFields.get(i);
+                    fields.add(new CompiledField(rawField));
+                    len += rawField.getType().length() + 1 + rawField.getName().length();
+                    if (i > 0) {
+                        len += 1; // ","
+                    }
                 }
-                compiled.put(entry.getKey(), Collections.unmodifiableList(fields));
+                compiled.put(
+                        structName,
+                        new CompiledStruct(structName, Collections.unmodifiableList(fields), len));
+            }
+            // Resolve struct references once so encoding never rescans type names or map keys
+            for (CompiledStruct struct : compiled.values()) {
+                for (CompiledField field : struct.fields) {
+                    String baseType = field.isArray ? field.arrayBaseType : field.type;
+                    field.structTarget = compiled.get(baseType);
+                }
             }
             return Collections.unmodifiableMap(compiled);
         }
@@ -205,9 +219,10 @@ public class StructuredDataEncoder {
             if (bracketStart < 0 || bracketStart >= len) {
                 return false;
             }
+            int dims = 0;
             int i = bracketStart;
             while (i < len) {
-                if (type.charAt(i) != '[') {
+                if (type.charAt(i) != '[' || ++dims > MAX_ARRAY_DEPTH) {
                     return false;
                 }
                 i++;
@@ -262,36 +277,30 @@ public class StructuredDataEncoder {
 
         private Set<String> getDependencies(String primaryType, EncodeBudget budget) {
             // Find all the dependencies of a type
-            Map<String, List<CompiledField>> types = compiledTypes;
+            CompiledStruct root = compiledTypes.get(primaryType);
             Set<String> deps = new HashSet<>();
 
-            if (!types.containsKey(primaryType)) {
+            if (root == null) {
                 return deps;
             }
 
-            List<String> remainingTypes = new ArrayList<>();
-            remainingTypes.add(primaryType);
-            deps.add(primaryType);
+            List<CompiledStruct> remainingTypes = new ArrayList<>();
+            remainingTypes.add(root);
+            deps.add(root.name);
             if (budget != null) {
-                budget.consumeInputBytes(encodedStructLengths.get(primaryType));
+                budget.consumeInputBytes(root.encodedLength);
             }
 
             while (remainingTypes.size() > 0) {
-                String structName = remainingTypes.remove(remainingTypes.size() - 1);
+                CompiledStruct struct = remainingTypes.remove(remainingTypes.size() - 1);
 
-                for (CompiledField field : types.get(structName)) {
-                    String baseDeclarationTypeName = field.isArray ? field.arrayBaseType : field.type;
-                    if (!types.containsKey(baseDeclarationTypeName)) {
-                        // Don't expand on non-user defined types
-                    } else if (deps.contains(baseDeclarationTypeName)) {
-                        // Skip types which are already expanded
-                    } else {
-                        // Encountered a user defined type
+                for (CompiledField field : struct.fields) {
+                    CompiledStruct target = field.structTarget;
+                    if (target != null && deps.add(target.name)) {
                         if (budget != null) {
-                            budget.consumeInputBytes(encodedStructLengths.get(baseDeclarationTypeName));
+                            budget.consumeInputBytes(target.encodedLength);
                         }
-                        deps.add(baseDeclarationTypeName);
-                        remainingTypes.add(baseDeclarationTypeName);
+                        remainingTypes.add(target);
                     }
                 }
             }
@@ -499,15 +508,33 @@ public class StructuredDataEncoder {
             if (str.length() > budget.remainingInputBytes) {
                 throw new RuntimeException("Structured data exceeds maximum dynamic input size");
             }
-            byte[] utf8 = str.getBytes(StandardCharsets.UTF_8);
-            budget.consumeInputBytes(utf8.length);
-            return sha3(utf8);
+            ByteBuffer encoded;
+            try {
+                encoded =
+                        StandardCharsets.UTF_8
+                                .newEncoder()
+                                .onMalformedInput(CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                                .encode(CharBuffer.wrap(str));
+            } catch (CharacterCodingException e) {
+                throw new IllegalArgumentException("Invalid UTF-16 string", e);
+            }
+            int len = encoded.remaining();
+            budget.consumeInputBytes(len);
+            Keccak.Digest256 digest = new Keccak.Digest256();
+            digest.update(encoded.array(), encoded.arrayOffset() + encoded.position(), len);
+            return digest.digest();
         }
 
         private static byte[] encodeAddressValue(Object data, EncodeBudget budget) {
             BigInteger bi;
             if (data instanceof BigInteger) {
                 bi = (BigInteger) data;
+            } else if (data instanceof Byte
+                    || data instanceof Short
+                    || data instanceof Integer
+                    || data instanceof Long) {
+                bi = BigInteger.valueOf(((Number) data).longValue());
             } else if (data instanceof String) {
                 String str = (String) data;
                 budget.consumeInputBytes(str.length());
@@ -640,6 +667,7 @@ public class StructuredDataEncoder {
                 CompiledField field, Object value, EncodeBudget budget, int structDepth) {
             String arrayType = field.type;
             String baseType = field.arrayBaseType;
+            CompiledStruct elementStruct = field.structTarget;
             int[] dimensions = field.arrayDimensions;
             int outerDimIndex = dimensions.length - 1;
 
@@ -676,10 +704,10 @@ public class StructuredDataEncoder {
                     stack.push(new ArrayFrame(childDimIndex, childItems));
                 } else {
                     byte[] encodedItem =
-                            compiledTypes.containsKey(baseType)
+                            elementStruct != null
                                     ? sha3(
                                             encodeData(
-                                                    baseType,
+                                                    elementStruct,
                                                     (HashMap<String, Object>) item,
                                                     budget,
                                                     structDepth + 1))
@@ -694,9 +722,22 @@ public class StructuredDataEncoder {
             return encodeData(primaryType, data, new EncodeBudget(), 0);
         }
 
-        @SuppressWarnings("unchecked")
         private byte[] encodeData(
                 String primaryType,
+                HashMap<String, Object> data,
+                EncodeBudget budget,
+                int structDepth)
+                throws RuntimeException {
+            CompiledStruct struct = compiledTypes.get(primaryType);
+            if (struct == null) {
+                throw new RuntimeException("Unknown struct type: " + primaryType);
+            }
+            return encodeData(struct, data, budget, structDepth);
+        }
+
+        @SuppressWarnings("unchecked")
+        private byte[] encodeData(
+                CompiledStruct struct,
                 HashMap<String, Object> data,
                 EncodeBudget budget,
                 int structDepth)
@@ -704,10 +745,7 @@ public class StructuredDataEncoder {
             if (structDepth > MAX_STRUCT_DEPTH) {
                 throw new RuntimeException("Structured data exceeds maximum struct nesting depth");
             }
-            List<CompiledField> fields = compiledTypes.get(primaryType);
-            if (fields == null) {
-                throw new RuntimeException("Unknown struct type: " + primaryType);
-            }
+            List<CompiledField> fields = struct.fields;
             budget.consumeWords(1 + fields.size());
 
             List<String> encTypes = new ArrayList<>(1 + fields.size());
@@ -715,7 +753,7 @@ public class StructuredDataEncoder {
 
             // Add typehash
             encTypes.add("bytes32");
-            encValues.add(typeHash(primaryType, budget));
+            encValues.add(typeHash(struct.name, budget));
 
             // Add field contents
             for (CompiledField field : fields) {
@@ -739,12 +777,12 @@ public class StructuredDataEncoder {
                 } else if (field.type.equals("address")) {
                     encTypes.add("bytes32");
                     encValues.add(encodeAddressValue(value, budget));
-                } else if (compiledTypes.containsKey(field.type)) {
+                } else if (!field.isArray && field.structTarget != null) {
                     // User Defined Type
                     byte[] hashedValue =
                             sha3(
                                     encodeData(
-                                            field.type,
+                                            field.structTarget,
                                             (HashMap<String, Object>) value,
                                             budget,
                                             structDepth + 1));
@@ -927,24 +965,43 @@ public class StructuredDataEncoder {
             if (jsonMessageObject.getDomain() == null) {
                 throw new RuntimeException("Domain object is missing");
             }
+            long totalSchemaChars = 0;
+            int totalFields = 0;
             for (String structName : types.keySet()) {
                 // Struct names are part of the hashed type string, so anything but a plain identifier
                 // could imitate the type string of another struct, and primitive names cannot be shadowed
                 if (!isValidIdentifier(structName) || isReservedPrimitiveType(structName)) {
                     throw new RuntimeException(String.format("Invalid Struct Name %s", structName));
                 }
+                totalSchemaChars += structName.length() + 2L;
+                if (totalSchemaChars > MAX_DYNAMIC_INPUT_BYTES) {
+                    throw new RuntimeException("Structured data schema exceeds maximum size");
+                }
                 List<StructuredData.Entry> fields = types.get(structName);
+                if (fields == null) {
+                    throw new RuntimeException(String.format("Fields list is null for %s", structName));
+                }
+                if (fields.size() > MAX_ENCODED_WORDS - totalFields) {
+                    throw new RuntimeException("Structured data schema exceeds maximum field count");
+                }
+                totalFields += fields.size();
                 for (StructuredData.Entry entry : fields) {
-                    if (!isValidIdentifier(entry.getName())) {
+                    if (entry == null || !isValidIdentifier(entry.getName())) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format(
-                                        "Invalid Identifier %s in %s", entry.getName(), structName));
+                                        "Invalid Identifier %s in %s",
+                                        entry == null ? "null" : entry.getName(),
+                                        structName));
                     }
                     if (!isValidType(entry.getType())) {
                         // raise Error
                         throw new RuntimeException(
                                 String.format("Invalid Type %s in %s", entry.getType(), structName));
+                    }
+                    totalSchemaChars += entry.getType().length() + entry.getName().length() + 2L;
+                    if (totalSchemaChars > MAX_DYNAMIC_INPUT_BYTES) {
+                        throw new RuntimeException("Structured data schema exceeds maximum size");
                     }
                     String fieldType = entry.getType();
                     int bracketPos = fieldType.indexOf('[');

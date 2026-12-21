@@ -557,11 +557,32 @@ public class StructuredDataTests {
                 hashItems("address", "\"0000000000000000000000000000000000000010\""));
         hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\"]");
 
-        // BigInteger values work in both scalar address and address[]
+        // BigInteger and small integral JSON numbers work identically in scalar address and address[]
+        assertEquals(hashItems("address", "\"0x0\""), hashItems("address", "0"));
+        assertEquals(hashItems("address", "\"0x10\""), hashItems("address", "16"));
+        assertEquals(hashItems("address[]", "[\"0x0\",\"0x10\"]"), hashItems("address[]", "[0,16]"));
+        assertThrows(RuntimeException.class, () -> hashItems("address", "-1"));
+        assertThrows(RuntimeException.class, () -> hashItems("address[]", "[-1]"));
         String maxAddr = BigInteger.ONE.shiftLeft(160).subtract(BigInteger.ONE).toString();
         String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
         hashItems("address[]", "[" + maxAddr + "]");
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[" + twoTo160 + "]"));
+    }
+
+    @Test
+    public void testUnpairedSurrogatesRejectedInStrings() {
+        assertThrows(RuntimeException.class, () -> hashItems("string", "\"\\uD800\""));
+        assertThrows(RuntimeException.class, () -> hashItems("string[]", "[\"\\uDC00\"]"));
+    }
+
+    @Test
+    public void testExcessiveArrayDimensionsRejectedInSchemaEvenIfUnused() {
+        String tooManyDims = "uint8" + repeat("[]", 5000);
+        String json = "{\"types\":{\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Unused\":[{\"name\":\"x\",\"type\":\"" + tooManyDims + "\"}],"
+                + "\"Msg\":[{\"name\":\"a\",\"type\":\"uint256\"}]},"
+                + "\"primaryType\":\"Msg\",\"domain\":{\"name\":\"demo\"},\"message\":{\"a\":1}}";
+        assertThrows(RuntimeException.class, () -> new StructuredDataEncoder(json));
     }
 
     @Test
