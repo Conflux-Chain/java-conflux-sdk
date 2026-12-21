@@ -606,6 +606,69 @@ public class StructuredDataTests {
     }
 
     @Test
+    public void testDeepRecursiveStructRejectedWithoutStackOverflow() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Node\":[{\"name\":\"next\",\"type\":\"Node\"}]"
+                + "},"
+                + "\"primaryType\":\"Node\","
+                + "\"domain\":{\"name\":\"demo\"},"
+                + "\"message\":{}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        HashMap<String, Object> root = new HashMap<>();
+        HashMap<String, Object> cur = root;
+        for (int i = 0; i < 300; i++) {
+            HashMap<String, Object> next = new HashMap<>();
+            cur.put("next", next);
+            cur = next;
+        }
+        assertThrows(RuntimeException.class, () -> encoder.encodeData("Node", root));
+    }
+
+    @Test
+    public void testOversizedScalarFixedBytesRejectedEarly() throws IOException {
+        String fields = repeat("{\"name\":\"x\",\"type\":\"bytes32\"},", 999) + "{\"name\":\"x\",\"type\":\"bytes32\"}";
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[" + fields + "]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\"},"
+                + "\"message\":{}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("x", "0x" + repeat("aa", 100_000));
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertThrows(RuntimeException.class, () -> encoder.encodeData("Msg", msg)));
+    }
+
+    @Test
+    public void testLinkedListAndManyEmptyHighDimArraysEncodeLinearly() throws IOException {
+        String json = "{"
+                + "\"types\":{"
+                + "\"CIP23Domain\":[{\"name\":\"name\",\"type\":\"string\"}],"
+                + "\"Msg\":[{\"name\":\"nums\",\"type\":\"uint256[]\"}]"
+                + "},"
+                + "\"primaryType\":\"Msg\","
+                + "\"domain\":{\"name\":\"demo\"},"
+                + "\"message\":{\"nums\":[]}"
+                + "}";
+        StructuredDataEncoder encoder = new StructuredDataEncoder(json);
+        LinkedList<Object> nums = new LinkedList<>();
+        for (int i = 0; i < 20_000; i++) {
+            nums.add(i);
+        }
+        HashMap<String, Object> msg = new HashMap<>();
+        msg.put("nums", nums);
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertEquals(64, encoder.encodeData("Msg", msg).length));
+    }
+
+    @Test
     public void testManyArrayDimensionsDoNotOverflowStack() throws IOException {
         int depth = 3000;
         String manyDims = "uint8" + repeat("[]", depth);
