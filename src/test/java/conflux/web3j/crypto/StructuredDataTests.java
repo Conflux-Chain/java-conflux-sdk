@@ -512,8 +512,11 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0xgg\"]"));
         assertThrows(RuntimeException.class, () -> hashItems("bytes", "\"0xgg\""));
         assertThrows(RuntimeException.class, () -> hashItems("bytes2", "\"0xgg\""));
-        // Short fixed-width bytesN element must be rejected just like scalar bytesN
+        // Short fixed-width bytesN element and odd-length hex must be rejected
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x12\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x123\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes[]", "[\"0x123\"]"));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes", "\"0x123\""));
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x123456\"]"));
         // Exact length succeeds
         hashItems("bytes2[]", "[\"0x1234\"]");
@@ -541,10 +544,26 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"0x10000000000000000000000000000000000000000\"]"));
         String twoTo160 = BigInteger.ONE.shiftLeft(160).toString();
         assertThrows(RuntimeException.class, () -> hashItems("address[]", "[\"" + twoTo160 + "\"]"));
-        // Valid 160-bit hex and decimal values succeed
+        // Valid 160-bit prefixed hex, unprefixed 40-char hex, and decimal values succeed
+        assertEquals(
+                hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\"]"),
+                hashItems("address[]", "[\"1a2f80341409639ea6a35bbcab8299066109aa55\"]"));
         hashItems("address[]", "[\"0x1a2f80341409639ea6a35bbcab8299066109aa55\",\"0x0\",\"0\"]");
         String maxAddr = BigInteger.ONE.shiftLeft(160).subtract(BigInteger.ONE).toString();
         hashItems("address[]", "[\"" + maxAddr + "\"]");
+    }
+
+    @Test
+    public void testReservedPrimitiveStructNamesRejected() {
+        assertThrows(RuntimeException.class, () -> hashMsg(
+                "\"string\":[{\"name\":\"v\",\"type\":\"uint256\"}],\"Msg\":[{\"name\":\"a\",\"type\":\"string\"},{\"name\":\"b\",\"type\":\"string[]\"}]",
+                "{\"a\":\"hi\",\"b\":[]}"));
+        assertThrows(RuntimeException.class, () -> hashMsg(
+                "\"bytes\":[{\"name\":\"v\",\"type\":\"uint256\"}],\"Msg\":[{\"name\":\"a\",\"type\":\"bytes\"}]",
+                "{\"a\":\"0x01\"}"));
+        assertThrows(RuntimeException.class, () -> hashMsg(
+                "\"uint256\":[{\"name\":\"v\",\"type\":\"uint256\"}],\"Msg\":[{\"name\":\"a\",\"type\":\"uint256\"}]",
+                "{\"a\":1}"));
     }
 
     @Test

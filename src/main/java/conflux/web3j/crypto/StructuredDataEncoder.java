@@ -398,8 +398,12 @@ public class StructuredDataEncoder {
                             throw new IllegalArgumentException("Invalid address hex string: " + str);
                         }
                         bi = new BigInteger(clean, 16);
-                    } else {
+                    } else if (str.matches("[0-9]+")) {
                         bi = new BigInteger(str);
+                    } else if (str.matches("[0-9a-fA-F]{40}")) {
+                        bi = new BigInteger(str, 16);
+                    } else {
+                        throw new IllegalArgumentException("Invalid address value: " + str);
                     }
                     if (bi.signum() < 0 || bi.bitLength() > 160) {
                         throw new RuntimeException("Address value out of 160-bit range: " + str);
@@ -642,6 +646,15 @@ public class StructuredDataEncoder {
             return sha3(encodeData("CIP23Domain", data));
         }
 
+        private static boolean isReservedPrimitiveType(String name) {
+            return name.equals("address")
+                    || name.equals("bool")
+                    || name.equals("string")
+                    || name.equals("bytes")
+                    || INTEGER_TYPE_PATTERN.matcher(name).matches()
+                    || BYTES_TYPE_PATTERN.matcher(name).matches();
+        }
+
         public void validateStructuredData(StructuredData.CIP23Message jsonMessageObject)
                 throws RuntimeException {
             HashMap<String, List<StructuredData.Entry>> types = jsonMessageObject.getTypes();
@@ -652,8 +665,8 @@ public class StructuredDataEncoder {
             }
             for (String structName : types.keySet()) {
                 // Struct names are part of the hashed type string, so anything but a plain identifier
-                // could imitate the type string of another struct
-                if (!isValidIdentifier(structName)) {
+                // could imitate the type string of another struct, and primitive names cannot be shadowed
+                if (!isValidIdentifier(structName) || isReservedPrimitiveType(structName)) {
                     throw new RuntimeException(String.format("Invalid Struct Name %s", structName));
                 }
                 List<StructuredData.Entry> fields = types.get(structName);
@@ -734,7 +747,7 @@ public class StructuredDataEncoder {
                 throw new IllegalArgumentException("Input value cannot be null");
             }
             String clean = Numeric.cleanHexPrefix(inputValue);
-            if (!clean.matches("[0-9a-fA-F]*")) {
+            if (clean.length() % 2 != 0 || !clean.matches("[0-9a-fA-F]*")) {
                 throw new IllegalArgumentException("Invalid hex string: " + inputValue);
             }
             return Numeric.hexStringToByteArray(inputValue);
