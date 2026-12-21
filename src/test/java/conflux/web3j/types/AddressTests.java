@@ -1,6 +1,10 @@
 package conflux.web3j.types;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Locale;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
@@ -80,5 +84,55 @@ public class AddressTests {
         Assertions.assertThrows(AddressException.class, () -> {
             Address.decode("cfx:0048g000000000000000000000000000087t3jt2fd");
         });
+        // Non-zero CIP-37 version byte (0x01) with valid checksum must be rejected
+        Assertions.assertThrows(AddressException.class, () -> {
+            Address.decode("cfx:aerc9abycue0hhzgyrr53m6cxedgccrmmy52rdapsg");
+        });
+        // Verbose address with mismatched type segment must be rejected
+        Assertions.assertThrows(AddressException.class, () -> {
+            Address.decode("CFX:TYPE.CONTRACT:AARC9ABYCUE0HHZGYRR53M6CXEDGCCRMMYYBJGH4XG");
+        });
+        // Malformed netXXX prefix must throw AddressException, not NumberFormatException
+        Assertions.assertThrows(AddressException.class, () -> {
+            new Address("netabc:aarc9abycue0hhzgyrr53m6cxedgccrmmyybjgh4xg");
+        });
+    }
+
+    @Test
+    @DisplayName("Address equals and hashCode consistency")
+    void addressEqualsHashCodeTest() {
+        Address a1 = new Address("cfx:aarc9abycue0hhzgyrr53m6cxedgccrmmyybjgh4xg");
+        Address a2 = new Address("0x1a2f80341409639ea6a35bbcab8299066109aa55", 1029);
+        assertEquals(a1, a2);
+        assertEquals(a1.hashCode(), a2.hashCode());
+    }
+
+    @Test
+    @DisplayName("Address decode supports unsigned 32-bit network IDs and rejects overflow")
+    void addressUnsignedNetIdDecodeTest() {
+        String net2147483648 = "net2147483648:aarc9abycue0hhzgyrr53m6cxedgccrmmym1gda1sn";
+        String netMaxUint32 = "net4294967295:aarc9abycue0hhzgyrr53m6cxedgccrmmydb77u498";
+        String netOverflow = "net4294967296:aarc9abycue0hhzgyrr53m6cxedgccrmmy9djufdew";
+
+        assertTrue(Address.isValid(net2147483648));
+        assertEquals("0x1a2f80341409639ea6a35bbcab8299066109aa55", Address.decode(net2147483648));
+        assertTrue(Address.isValid(netMaxUint32));
+        assertEquals("0x1a2f80341409639ea6a35bbcab8299066109aa55", Address.decode(netMaxUint32));
+        assertFalse(Address.isValid(netOverflow));
+        Assertions.assertThrows(AddressException.class, () -> Address.decode(netOverflow));
+    }
+
+    @Test
+    @DisplayName("Address encode/decode is independent of JVM default locale")
+    void addressTurkishLocaleTest() {
+        Locale previous = Locale.getDefault();
+        try {
+            Locale.setDefault(new Locale("tr", "TR"));
+            String verboseBuiltin = "CFXTEST:TYPE.BUILTIN:AAEJUAAAAAAAAAAAAAAAAAAAAAAAAAAAAJH3DW3CTN";
+            assertEquals("0x0888000000000000000000000000000000000002", Address.decode(verboseBuiltin));
+            assertEquals(verboseBuiltin, Address.encode("0x0888000000000000000000000000000000000002", 1, true));
+        } finally {
+            Locale.setDefault(previous);
+        }
     }
 }
