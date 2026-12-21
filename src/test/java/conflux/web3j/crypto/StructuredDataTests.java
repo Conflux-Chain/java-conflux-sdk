@@ -512,6 +512,10 @@ public class StructuredDataTests {
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0xgg\"]"));
         assertThrows(RuntimeException.class, () -> hashItems("bytes", "\"0xgg\""));
         assertThrows(RuntimeException.class, () -> hashItems("bytes2", "\"0xgg\""));
+        // Non-ASCII / full-width hex characters must be rejected
+        assertThrows(RuntimeException.class, () -> hashItems("bytes", "\"0x\\uFF26\\uFF26\""));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes1", "\"0x\\uFF26\\uFF26\""));
+        assertThrows(RuntimeException.class, () -> hashItems("bytes1[]", "[\"0x\\uFF26\\uFF26\"]"));
         // Short fixed-width bytesN element and odd-length hex must be rejected
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x12\"]"));
         assertThrows(RuntimeException.class, () -> hashItems("bytes2[]", "[\"0x123\"]"));

@@ -573,6 +573,39 @@ public class StructuredDataEncoder {
             return digest.digest();
         }
 
+        private static boolean isAsciiHexDigit(char c) {
+            return (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+        }
+
+        private static boolean isAsciiHex(String s, int start) {
+            int len = s.length();
+            if (start >= len) {
+                return false;
+            }
+            for (int i = start; i < len; i++) {
+                if (!isAsciiHexDigit(s.charAt(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean isAsciiDigits(String s, int start) {
+            int len = s.length();
+            if (start >= len) {
+                return false;
+            }
+            for (int i = start; i < len; i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9') {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static byte[] encodeAddressValue(Object data, EncodeBudget budget) {
             BigInteger bi;
             if (data instanceof BigInteger) {
@@ -586,16 +619,15 @@ public class StructuredDataEncoder {
                 String str = (String) data;
                 budget.consumeInputBytes(str.length());
                 if (Numeric.containsHexPrefix(str)) {
-                    String clean = Numeric.cleanHexPrefix(str);
-                    if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                    if (!isAsciiHex(str, 2)) {
                         throw new IllegalArgumentException("Invalid address hex string");
                     }
-                    String significant = stripLeadingZeros(clean);
+                    String significant = stripLeadingZeros(str.substring(2));
                     if (significant.length() > 40) {
                         throw new RuntimeException("Address value out of 160-bit range");
                     }
                     bi = new BigInteger(significant, 16);
-                } else if (str.matches("[0-9a-fA-F]{40}")) {
+                } else if (str.length() == 40 && isAsciiHex(str, 0)) {
                     bi = new BigInteger(str, 16);
                 } else {
                     throw new IllegalArgumentException("Invalid address value");
@@ -954,22 +986,21 @@ public class StructuredDataEncoder {
             String str = (String) value;
             budget.consumeInputBytes(str.length());
             if (str.startsWith("0x")) {
-                String clean = str.substring(2);
-                if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+                if (!isAsciiHex(str, 2)) {
                     throw new NumberFormatException("Invalid hex integer");
                 }
-                String significant = stripLeadingZeros(clean);
+                String significant = stripLeadingZeros(str.substring(2));
                 if (significant.length() > 64) {
                     throw new RuntimeException("Value is out of 256-bit range");
                 }
                 return new BigInteger(significant, 16);
             } else {
                 boolean negative = str.startsWith("-");
-                String digits = negative ? str.substring(1) : str;
-                if (digits.isEmpty() || !digits.matches("[0-9]+")) {
+                int start = negative ? 1 : 0;
+                if (!isAsciiDigits(str, start)) {
                     throw new NumberFormatException("Invalid decimal integer");
                 }
-                String significant = stripLeadingZeros(digits);
+                String significant = stripLeadingZeros(negative ? str.substring(1) : str);
                 if (significant.length() > 78) {
                     throw new RuntimeException("Value is out of 256-bit range");
                 }
@@ -1158,7 +1189,7 @@ public class StructuredDataEncoder {
                 throw new IllegalArgumentException("Invalid hex string length: " + digitLen);
             }
             for (int i = prefixLen; i < inputValue.length(); i++) {
-                if (Character.digit(inputValue.charAt(i), 16) < 0) {
+                if (!isAsciiHexDigit(inputValue.charAt(i))) {
                     throw new IllegalArgumentException("Invalid hex character at index " + i);
                 }
             }
@@ -1182,7 +1213,7 @@ public class StructuredDataEncoder {
                                 + digitLen);
             }
             for (int i = prefixLen; i < inputValue.length(); i++) {
-                if (Character.digit(inputValue.charAt(i), 16) < 0) {
+                if (!isAsciiHexDigit(inputValue.charAt(i))) {
                     throw new IllegalArgumentException(
                             "Invalid bytes" + expectedLen + " hex character at index " + i);
                 }
