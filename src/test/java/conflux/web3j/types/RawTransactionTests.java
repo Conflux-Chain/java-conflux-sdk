@@ -153,4 +153,72 @@ public class RawTransactionTests {
         mainnetTx.setChainId(BigInteger.ONE);
         assertNotNull(mainnetTx.sign(keyPair));
     }
+
+    @Test
+    @DisplayName("Sign rejects null chainId and cross-network accessList address")
+    void signRejectsNullChainIdAndCrossNetworkAccessListTest() {
+        ECKeyPair keyPair = ECKeyPair.create(new BigInteger("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 16));
+        Address mainnetTo = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+
+        // Null chainId rejected
+        RawTransaction nullChainTx = RawTransaction.transfer(BigInteger.ZERO, mainnetTo, BigInteger.ONE, BigInteger.TEN);
+        nullChainTx.setGasPrice(BigInteger.ONE);
+        nullChainTx.setChainId(null);
+        assertThrows(IllegalArgumentException.class, () -> nullChainTx.sign(keyPair));
+
+        // Cross-network accessList rejected
+        RawTransaction typedTx = new RawTransaction();
+        typedTx.setType(RawTransaction.TYPE_1559);
+        typedTx.setNonce(BigInteger.ZERO);
+        typedTx.setMaxPriorityFeePerGas(BigInteger.ONE);
+        typedTx.setMaxFeePerGas(BigInteger.TEN);
+        typedTx.setGas(BigInteger.valueOf(21000));
+        typedTx.setTo(mainnetTo);
+        typedTx.setValue(BigInteger.ONE);
+        typedTx.setStorageLimit(BigInteger.ZERO);
+        typedTx.setEpochHeight(BigInteger.TEN);
+        typedTx.setChainId(BigInteger.valueOf(1029));
+
+        AccessListEntry badEntry = new AccessListEntry();
+        badEntry.setAddress(new CfxAddress("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1));
+        typedTx.setAccessList(Arrays.asList(badEntry));
+        assertThrows(IllegalArgumentException.class, () -> typedTx.sign(keyPair));
+    }
+
+    @Test
+    @DisplayName("Sign rejects unknown type, mixed fee fields, priority > maxFee, and legacy accessList")
+    void signValidatesTypeAndFeeFieldsTest() {
+        ECKeyPair keyPair = ECKeyPair.create(new BigInteger("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 16));
+        Address mainnetTo = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+
+        // Unknown type 3
+        RawTransaction unknownTypeTx = RawTransaction.transfer(BigInteger.ZERO, mainnetTo, BigInteger.ONE, BigInteger.TEN);
+        unknownTypeTx.setGasPrice(BigInteger.ONE);
+        unknownTypeTx.setType(BigInteger.valueOf(3));
+        assertThrows(IllegalArgumentException.class, () -> unknownTypeTx.sign(keyPair));
+        assertThrows(IllegalArgumentException.class, unknownTypeTx::toRlp);
+
+        // Mixed gasPrice + maxFeePerGas
+        RawTransaction mixedFeeTx = RawTransaction.transfer(BigInteger.ZERO, mainnetTo, BigInteger.ONE, BigInteger.TEN);
+        mixedFeeTx.setType(RawTransaction.TYPE_1559);
+        mixedFeeTx.setGasPrice(BigInteger.ONE);
+        mixedFeeTx.setMaxFeePerGas(BigInteger.TEN);
+        mixedFeeTx.setMaxPriorityFeePerGas(BigInteger.ONE);
+        assertThrows(IllegalArgumentException.class, () -> mixedFeeTx.sign(keyPair));
+
+        // priority > maxFee
+        RawTransaction badPriorityTx = RawTransaction.transfer(BigInteger.ZERO, mainnetTo, BigInteger.ONE, BigInteger.TEN);
+        badPriorityTx.setType(RawTransaction.TYPE_1559);
+        badPriorityTx.setMaxPriorityFeePerGas(BigInteger.TEN);
+        badPriorityTx.setMaxFeePerGas(BigInteger.ONE);
+        assertThrows(IllegalArgumentException.class, () -> badPriorityTx.sign(keyPair));
+
+        // Legacy tx with non-empty accessList
+        RawTransaction legacyWithAccessList = RawTransaction.transfer(BigInteger.ZERO, mainnetTo, BigInteger.ONE, BigInteger.TEN);
+        legacyWithAccessList.setGasPrice(BigInteger.ONE);
+        AccessListEntry entry = new AccessListEntry();
+        entry.setAddress(new CfxAddress("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029));
+        legacyWithAccessList.setAccessList(Arrays.asList(entry));
+        assertThrows(IllegalArgumentException.class, () -> legacyWithAccessList.sign(keyPair));
+    }
 }

@@ -1,0 +1,156 @@
+package conflux.web3j.types;
+
+import conflux.web3j.Cfx;
+import conflux.web3j.Request;
+import conflux.web3j.response.BigIntResponse;
+import conflux.web3j.response.Block;
+import conflux.web3j.response.UsedGasAndCollateral;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Proxy;
+import java.math.BigInteger;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+public class TransactionBuilderTests {
+
+    private static Cfx createStubCfx(AtomicInteger nonceCounter, BigInteger nodePriorityFee, BigInteger nodeBaseFee) {
+        return (Cfx) Proxy.newProxyInstance(
+                Cfx.class.getClassLoader(),
+                new Class<?>[]{Cfx.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getChainId":
+                            return BigInteger.valueOf(1029);
+                        case "getNonce":
+                            return new Request<BigInteger, BigIntResponse>(null, "cfx_getNextNonce", BigIntResponse.class) {
+                                @Override
+                                public BigInteger sendAndGet() {
+                                    return BigInteger.valueOf(nonceCounter.getAndIncrement());
+                                }
+                            };
+                        case "getGasPrice":
+                            return new Request<BigInteger, BigIntResponse>(null, "cfx_gasPrice", BigIntResponse.class) {
+                                @Override
+                                public BigInteger sendAndGet() {
+                                    return BigInteger.valueOf(10);
+                                }
+                            };
+                        case "getMaxPriorityFeePerGas":
+                            return new Request<BigInteger, BigIntResponse>(null, "cfx_maxPriorityFeePerGas", BigIntResponse.class) {
+                                @Override
+                                public BigInteger sendAndGet() {
+                                    return nodePriorityFee;
+                                }
+                            };
+                        case "getBlockByEpoch":
+                            return new Request<Optional<Block>, Block.Response>(null, "cfx_getBlockByEpochNumber", Block.Response.class) {
+                                @Override
+                                public Optional<Block> sendAndGet() {
+                                    Block block = new Block();
+                                    block.setBaseFeePerGas("0x" + nodeBaseFee.toString(16));
+                                    return Optional.of(block);
+                                }
+                            };
+                        case "getEpochNumber":
+                            return new Request<BigInteger, BigIntResponse>(null, "cfx_epochNumber", BigIntResponse.class) {
+                                @Override
+                                public BigInteger sendAndGet() {
+                                    return BigInteger.valueOf(100);
+                                }
+                            };
+                        case "estimateGasAndCollateral":
+                            return new Request<UsedGasAndCollateral, UsedGasAndCollateral.Response>(null, "cfx_estimateGasAndCollateral", UsedGasAndCollateral.Response.class) {
+                                @Override
+                                public UsedGasAndCollateral sendAndGet() {
+                                    UsedGasAndCollateral est = new UsedGasAndCollateral();
+                                    est.setGasUsed("0x186a0"); // 100000
+                                    est.setGasLimit("0x208d5"); // 133333
+                                    est.setStorageCollateralized("0x64"); // 100
+                                    return est;
+                                }
+                            };
+                        default:
+                            throw new UnsupportedOperationException(method.getName());
+                    }
+                }
+        );
+    }
+
+    @Test
+    public void testBuildReturnsIndependentCopiesAndRefreshesDefaults() {
+        AtomicInteger nonceCounter = new AtomicInteger(5);
+        Cfx cfx = createStubCfx(nonceCounter, BigInteger.ONE, BigInteger.TEN);
+
+        Address from = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+        Address alice = new Address("0x1111111111111111111111111111111111111111", 1029);
+        Address bob = new Address("0x1888888888888888888888888888888888888888", 1029);
+
+        TransactionBuilder builder = new TransactionBuilder(from)
+                .withTo(alice)
+                .withValue(BigInteger.valueOf(100));
+
+        RawTransaction tx1 = builder.build(cfx);
+        RawTransaction tx2 = builder.withTo(bob).withValue(BigInteger.valueOf(999)).build(cfx);
+
+        assertNotSame(tx1, tx2);
+        assertEquals(alice, tx1.getTo());
+        assertEquals(BigInteger.valueOf(100), tx1.getValue());
+        assertEquals(BigInteger.valueOf(5), tx1.getNonce());
+
+        assertEquals(bob, tx2.getTo());
+        assertEquals(BigInteger.valueOf(999), tx2.getValue());
+        assertEquals(BigInteger.valueOf(6), tx2.getNonce());
+    }
+
+    @Test
+    public void testBuildUsesGasLimitFromEstimation() {
+        Cfx cfx = createStubCfx(new AtomicInteger(1), BigInteger.ONE, BigInteger.TEN);
+        Address from = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+        Address to = new Address("0x1111111111111111111111111111111111111111", 1029);
+
+        RawTransaction tx = new TransactionBuilder(from).withTo(to).build(cfx);
+        assertEquals(BigInteger.valueOf(133333), tx.getGas());
+        assertEquals(BigInteger.valueOf(130), tx.getStorageLimit());
+    }
+
+    @Test
+    public void testBuildValidatesFeeFieldsAndClampsAutoPriorityFee() {
+        BigInteger gDrip = BigInteger.valueOf(1_000_000_000L);
+        Cfx cfx = createStubCfx(new AtomicInteger(1), gDrip.multiply(BigInteger.valueOf(5)), gDrip.multiply(BigInteger.valueOf(50)));
+        Address from = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+        Address to = new Address("0x1111111111111111111111111111111111111111", 1029);
+
+        // Mixing gasPrice with maxPriorityFeePerGas must throw
+        TransactionBuilder mixed = new TransactionBuilder(from)
+                .withTo(to)
+                .withGasPrice(gDrip.multiply(BigInteger.valueOf(2)))
+                .withMaxPriorityFeePerGas(gDrip);
+        assertThrows(IllegalArgumentException.class, () -> mixed.build(cfx));
+
+        // Explicit priority > maxFee must throw
+        TransactionBuilder badPair = new TransactionBuilder(from)
+                .withTo(to)
+                .withMaxFeePerGas(gDrip.multiply(BigInteger.valueOf(3)))
+                .withMaxPriorityFeePerGas(gDrip.multiply(BigInteger.valueOf(9)));
+        assertThrows(IllegalArgumentException.class, () -> badPair.build(cfx));
+
+        // Auto-fetched priority (5 GDrip) clamped to explicit maxFee (3 GDrip)
+        RawTransaction clamped = new TransactionBuilder(from)
+                .withTo(to)
+                .withMaxFeePerGas(gDrip.multiply(BigInteger.valueOf(3)))
+                .build(cfx);
+        assertEquals(gDrip.multiply(BigInteger.valueOf(3)), clamped.getMaxPriorityFeePerGas());
+        assertEquals(gDrip.multiply(BigInteger.valueOf(3)), clamped.getMaxFeePerGas());
+
+        // Unknown type rejected
+        TransactionBuilder unknownType = new TransactionBuilder(from)
+                .withTo(to)
+                .withType(BigInteger.valueOf(3));
+        assertThrows(IllegalArgumentException.class, () -> unknownType.build(cfx));
+    }
+}
