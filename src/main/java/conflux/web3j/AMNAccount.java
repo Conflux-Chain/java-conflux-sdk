@@ -25,7 +25,8 @@ public class AMNAccount extends Account {
         return this.nonce;
     }
 
-    private RawTransaction buildRawTransaction(Option option, Address to, String data) {
+    @Override
+    protected RawTransaction buildRawTransaction(Option option, Address to, String data) {
         return super.buildRawTransaction(option, to, data, this.nonce);
     }
 
