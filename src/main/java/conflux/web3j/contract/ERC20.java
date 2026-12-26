@@ -47,7 +47,7 @@ public class ERC20 extends ContractCall{
     }
 
     public BigInteger balanceOf(CfxAddress account) throws RpcException {
-        return  this.balanceOf(account.getABIAddress());
+        return this.balanceOf(account.getABIAddress(this.getContractAddress().getNetworkId()));
     }
 
     public BigInteger balanceOf(String account) throws RpcException {
@@ -59,7 +59,8 @@ public class ERC20 extends ContractCall{
     }
 
     public BigInteger allowance(CfxAddress owner, CfxAddress spender) throws RpcException {
-        return this.allowance(owner.getABIAddress(), spender.getABIAddress());
+        int netId = this.getContractAddress().getNetworkId();
+        return this.allowance(owner.getABIAddress(netId), spender.getABIAddress(netId));
     }
 
     public BigInteger allowance(String owner, String spender) throws RpcException {
@@ -71,7 +72,7 @@ public class ERC20 extends ContractCall{
     }
 
     public String transfer(Account.Option option, CfxAddress recipient, BigInteger amount) throws Exception {
-        return this.transfer(option, recipient.getABIAddress(), amount);
+        return this.transfer(option, recipient.getABIAddress(this.getContractAddress().getNetworkId()), amount);
     }
 
     public String transfer(Account.Option option, String recipient, BigInteger amount) throws Exception {
@@ -83,7 +84,7 @@ public class ERC20 extends ContractCall{
     }
 
     public String approve(Account.Option option, CfxAddress spender, BigInteger amount) throws Exception {
-        return this.approve(option, spender.getABIAddress(), amount);
+        return this.approve(option, spender.getABIAddress(this.getContractAddress().getNetworkId()), amount);
     }
 
     public String approve(Account.Option option, String spender, BigInteger amount) throws Exception {
@@ -95,7 +96,8 @@ public class ERC20 extends ContractCall{
     }
 
     public String transferFrom(Account.Option option, CfxAddress sender, CfxAddress recipient, BigInteger amount) throws Exception {
-        return this.transferFrom(option, sender.getABIAddress(), recipient.getABIAddress(), amount);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.transferFrom(option, sender.getABIAddress(netId), recipient.getABIAddress(netId), amount);
     }
 
     public String transferFrom(Account.Option option, String sender, String recipient, BigInteger amount) throws Exception {
