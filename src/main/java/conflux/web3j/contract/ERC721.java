@@ -44,7 +44,7 @@ public class ERC721 extends ContractCall {
     }
 
     public BigInteger balanceOf(CfxAddress account) throws  RpcException {
-        return this.balanceOf(account.getABIAddress());
+        return this.balanceOf(account.getABIAddress(this.getContractAddress().getNetworkId()));
     }
 
     // pass a hex40 address
@@ -65,7 +65,8 @@ public class ERC721 extends ContractCall {
     }
 
     public Boolean isApprovedForAll(CfxAddress owner, CfxAddress operator) throws RpcException {
-        return this.isApprovedForAll(owner.getABIAddress(), operator.getABIAddress());
+        int netId = this.getContractAddress().getNetworkId();
+        return this.isApprovedForAll(owner.getABIAddress(netId), operator.getABIAddress(netId));
     }
 
     public Boolean isApprovedForAll(String owner, String operator) throws RpcException {
@@ -77,7 +78,7 @@ public class ERC721 extends ContractCall {
     }
 
     public String _mint(Account.Option option, CfxAddress to, BigInteger tokenId) throws Exception {
-        return this._mint(option, to.getABIAddress(), tokenId);
+        return this._mint(option, to.getABIAddress(this.getContractAddress().getNetworkId()), tokenId);
     }
 
     public String _mint(Account.Option option, String to, BigInteger tokenId) throws Exception {
@@ -89,7 +90,8 @@ public class ERC721 extends ContractCall {
     }
 
     public String transferFrom(Account.Option option, CfxAddress sender, CfxAddress recipient, BigInteger tokenId) throws Exception {
-        return this.transferFrom(option, sender.getABIAddress(), recipient.getABIAddress(), tokenId);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.transferFrom(option, sender.getABIAddress(netId), recipient.getABIAddress(netId), tokenId);
     }
 
     public String transferFrom(Account.Option option, String sender, String recipient, BigInteger tokenId) throws Exception {
@@ -101,7 +103,8 @@ public class ERC721 extends ContractCall {
     }
 
     public String safeTransferFrom(Account.Option option, CfxAddress sender, CfxAddress recipient, BigInteger tokenId) throws Exception {
-        return this.safeTransferFrom(option, sender.getABIAddress(), recipient.getABIAddress(), tokenId);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.safeTransferFrom(option, sender.getABIAddress(netId), recipient.getABIAddress(netId), tokenId);
     }
 
     public String safeTransferFrom(Account.Option option, String sender, String recipient, BigInteger tokenId) throws Exception {
@@ -113,7 +116,8 @@ public class ERC721 extends ContractCall {
     }
 
     public String safeTransferFrom(Account.Option option, CfxAddress from, CfxAddress to, BigInteger tokenId, byte[] data) throws Exception {
-        return this.safeTransferFrom(option, from.getABIAddress(), to.getABIAddress(), tokenId, data);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.safeTransferFrom(option, from.getABIAddress(netId), to.getABIAddress(netId), tokenId, data);
     }
 
     public String safeTransferFrom(Account.Option option, String from, String to, BigInteger tokenId, byte[] data) throws Exception {
@@ -125,7 +129,7 @@ public class ERC721 extends ContractCall {
     }
 
     public String approve(Account.Option option, CfxAddress to, BigInteger tokenId) throws Exception {
-        return this.approve(option, to.getABIAddress(), tokenId);
+        return this.approve(option, to.getABIAddress(this.getContractAddress().getNetworkId()), tokenId);
     }
 
     public String approve(Account.Option option, String to, BigInteger tokenId) throws Exception {
@@ -137,7 +141,7 @@ public class ERC721 extends ContractCall {
     }
 
     public String setApprovalForAll(Account.Option option, CfxAddress operator, boolean approved) throws Exception {
-        return this.setApprovalForAll(option, operator.getABIAddress(), approved);
+        return this.setApprovalForAll(option, operator.getABIAddress(this.getContractAddress().getNetworkId()), approved);
     }
 
     public String setApprovalForAll(Account.Option option, String operator, boolean approved) throws Exception {

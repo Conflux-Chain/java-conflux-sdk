@@ -135,4 +135,29 @@ public class AddressTests {
             Locale.setDefault(previous);
         }
     }
+
+    @Test
+    @DisplayName("Address(hex, netId) normalizes bare hex and computes identical mapped eSpace address")
+    void bareHexMappedEvmAddressTest() {
+        Address prefixed = new Address("0x1a2f80341409639ea6a35bbcab8299066109aa55", 1029);
+        Address bare = new Address("1a2f80341409639ea6a35bbcab8299066109aa55", 1029);
+        Address upper = new Address("0X1A2F80341409639EA6A35BBCAB8299066109AA55", 1029);
+
+        assertEquals(prefixed.getHexAddress(), bare.getHexAddress());
+        assertEquals(prefixed.getHexAddress(), upper.getHexAddress());
+        assertEquals(prefixed.getMappedEVMSpaceAddress(), bare.getMappedEVMSpaceAddress());
+        assertEquals(prefixed.getMappedEVMSpaceAddress(), upper.getMappedEVMSpaceAddress());
+        assertEquals("0x4d2D1CD26a4da4AfC8d9eB1949d5919Cc3ad25c0", bare.getMappedEVMSpaceAddress());
+    }
+
+    @Test
+    @DisplayName("getABIAddress(expectedNetId) rejects cross-network address")
+    void abiAddressExpectedNetworkTest() {
+        Address mainnetAddr = new Address("0x13d2ba4ed43542e7c54fbb6c5fccb9f269c1f94c", 1029);
+        Address testnetAddr = new Address("0x13d2ba4ed43542e7c54fbb6c5fccb9f269c1f94c", 1);
+
+        assertEquals(mainnetAddr.getABIAddress(), mainnetAddr.getABIAddress(1029));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> testnetAddr.getABIAddress(1029));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> mainnetAddr.getABIAddress(1));
+    }
 }

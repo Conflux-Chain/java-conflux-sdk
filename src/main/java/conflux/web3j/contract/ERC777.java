@@ -53,7 +53,7 @@ public class ERC777 extends ContractCall {
     }
 
     public BigInteger balanceOf(CfxAddress owner) throws RpcException {
-        return this.balanceOf(owner.getABIAddress());
+        return this.balanceOf(owner.getABIAddress(this.getContractAddress().getNetworkId()));
     }
 
     public BigInteger balanceOf(String owner) throws RpcException {
@@ -69,7 +69,8 @@ public class ERC777 extends ContractCall {
     }
 
     public boolean isOperatorFor(CfxAddress operator, CfxAddress tokenHolder) throws RpcException {
-        return this.isOperatorFor(operator.getABIAddress(), tokenHolder.getABIAddress());
+        int netId = this.getContractAddress().getNetworkId();
+        return this.isOperatorFor(operator.getABIAddress(netId), tokenHolder.getABIAddress(netId));
     }
 
     public List<Address> defaultOperators() throws RpcException {
@@ -82,7 +83,7 @@ public class ERC777 extends ContractCall {
     }
 
     public String send(Account.Option option, CfxAddress recipient, BigInteger amount, byte[] data) throws Exception {
-        return this.send(option, recipient.getABIAddress(), amount, data);
+        return this.send(option, recipient.getABIAddress(this.getContractAddress().getNetworkId()), amount, data);
     }
 
     public String send(Account.Option option, String recipient, BigInteger amount, byte[] data) throws Exception {
@@ -98,7 +99,7 @@ public class ERC777 extends ContractCall {
     }
 
     public String authorizeOperator(Account.Option option, CfxAddress operator) throws Exception {
-        return this.authorizeOperator(option, operator.getABIAddress());
+        return this.authorizeOperator(option, operator.getABIAddress(this.getContractAddress().getNetworkId()));
     }
 
     public String authorizeOperator(Account.Option option, String operator) throws Exception {
@@ -110,7 +111,7 @@ public class ERC777 extends ContractCall {
     }
 
     public String revokeOperator(Account.Option option, CfxAddress operator) throws Exception {
-        return this.revokeOperator(option, operator.getABIAddress());
+        return this.revokeOperator(option, operator.getABIAddress(this.getContractAddress().getNetworkId()));
     }
 
     public String revokeOperator(Account.Option option, String operator) throws Exception {
@@ -122,7 +123,8 @@ public class ERC777 extends ContractCall {
     }
 
     public String operatorSend(Account.Option option, CfxAddress sender, CfxAddress recipient, BigInteger amount, byte[] data, byte[] operatorData) throws Exception {
-        return this.operatorSend(option, sender.getABIAddress(), recipient.getABIAddress(), amount, data, operatorData);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.operatorSend(option, sender.getABIAddress(netId), recipient.getABIAddress(netId), amount, data, operatorData);
     }
 
     public String operatorSend(Account.Option option, String sender, String recipient, BigInteger amount, byte[] data, byte[] operatorData) throws Exception {
@@ -134,7 +136,7 @@ public class ERC777 extends ContractCall {
     }
 
     public String operatorBurn(Account.Option option, CfxAddress account, BigInteger amount, byte[] data, byte[] operatorData) throws Exception {
-        return this.operatorBurn(option, account.getABIAddress(), amount, data, operatorData);
+        return this.operatorBurn(option, account.getABIAddress(this.getContractAddress().getNetworkId()), amount, data, operatorData);
     }
 
     public String operatorBurn(Account.Option option, String account, BigInteger amount, byte[] data, byte[] operatorData) throws Exception {
