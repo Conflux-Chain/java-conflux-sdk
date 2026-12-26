@@ -96,13 +96,59 @@ public class RawTransaction {
 		return create(nonce, gas, to, BigInteger.ZERO, storageLimit, epochHeight, data);
 	}
 	
-	public String sign(ECKeyPair ecKeyPair) {
-		if (this.to != null && this.chainId != null
-				&& !BigInteger.valueOf(this.to.getNetworkId()).equals(this.chainId)) {
+	private void validateType() {
+		if (this.type != null
+				&& !Objects.equals(this.type, RawTransaction.TYPE_LEGACY)
+				&& !Objects.equals(this.type, RawTransaction.TYPE_2930)
+				&& !Objects.equals(this.type, RawTransaction.TYPE_1559)) {
+			throw new IllegalArgumentException("Unsupported transaction type: " + this.type);
+		}
+	}
+
+	private void validateForSign() {
+		this.validateType();
+
+		if (this.chainId == null) {
+			throw new IllegalArgumentException("Transaction chainId must not be null");
+		}
+		if (this.to != null && !BigInteger.valueOf(this.to.getNetworkId()).equals(this.chainId)) {
 			throw new IllegalArgumentException(
 					String.format("Recipient address networkId (%d) does not match transaction chainId (%s)",
 							this.to.getNetworkId(), this.chainId));
 		}
+
+		boolean hasEip1559Fee = this.maxFeePerGas != null || this.maxPriorityFeePerGas != null;
+		if (this.gasPrice != null && hasEip1559Fee) {
+			throw new IllegalArgumentException("gasPrice cannot be set together with maxFeePerGas or maxPriorityFeePerGas");
+		}
+
+		boolean is1559 = Objects.equals(this.type, RawTransaction.TYPE_1559);
+		boolean is2930 = Objects.equals(this.type, RawTransaction.TYPE_2930);
+		if (!is1559 && hasEip1559Fee) {
+			throw new IllegalArgumentException("maxFeePerGas and maxPriorityFeePerGas are only valid for CIP-1559 (type 2) transactions");
+		}
+		if (is1559 && this.maxPriorityFeePerGas != null && this.maxFeePerGas != null
+				&& this.maxPriorityFeePerGas.compareTo(this.maxFeePerGas) > 0) {
+			throw new IllegalArgumentException("maxPriorityFeePerGas cannot exceed maxFeePerGas");
+		}
+		if (!is1559 && !is2930 && this.accessList != null && !this.accessList.isEmpty()) {
+			throw new IllegalArgumentException("accessList is not supported for legacy (type 0) transactions");
+		}
+
+		if (this.accessList != null) {
+			for (AccessListEntry entry : this.accessList) {
+				if (entry != null && entry.getAddress() != null
+						&& !BigInteger.valueOf(entry.getAddress().getNetworkId()).equals(this.chainId)) {
+					throw new IllegalArgumentException(
+							String.format("AccessList address networkId (%d) does not match transaction chainId (%s)",
+									entry.getAddress().getNetworkId(), this.chainId));
+				}
+			}
+		}
+	}
+
+	public String sign(ECKeyPair ecKeyPair) {
+		this.validateForSign();
 
 		RlpType rlpTx = this.toRlp();
 		
@@ -137,6 +183,7 @@ public class RawTransaction {
 	}
 	
 	public RlpType toRlp() {
+		this.validateType();
 		List<RlpType> values = new ArrayList<RlpType>();
 
 		values.add(RlpString.create(this.nonce));

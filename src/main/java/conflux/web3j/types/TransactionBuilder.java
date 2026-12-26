@@ -2,6 +2,7 @@ package conflux.web3j.types;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -126,82 +127,123 @@ public class TransactionBuilder {
 	}
 	
 	public RawTransaction build(Cfx cfx) {
-		this.estimateLimit(cfx);
+		RawTransaction result = copyTransaction(this.tx);
+		validateFeeAndType(result);
+
+		this.estimateLimit(cfx, result);
 		
-		if (this.tx.getNonce() == null) {
-			this.tx.setNonce(cfx.getNonce(this.from).sendAndGet());
+		if (result.getNonce() == null) {
+			result.setNonce(cfx.getNonce(this.from).sendAndGet());
 		}
 
-		if (Objects.equals(this.tx.getType(), RawTransaction.TYPE_1559)) {
-			if (this.tx.getMaxPriorityFeePerGas() == null) {
+		if (Objects.equals(result.getType(), RawTransaction.TYPE_1559)) {
+			BigInteger explicitMaxFee = result.getMaxFeePerGas();
+			if (result.getMaxPriorityFeePerGas() == null) {
 				BigInteger maxPriorityFeePerGas = cfx.getMaxPriorityFeePerGas().sendAndGet();
-				this.tx.setMaxPriorityFeePerGas(maxPriorityFeePerGas);
+				if (explicitMaxFee != null && maxPriorityFeePerGas.compareTo(explicitMaxFee) > 0) {
+					maxPriorityFeePerGas = explicitMaxFee;
+				}
+				result.setMaxPriorityFeePerGas(maxPriorityFeePerGas);
 			}
-			if (this.tx.getMaxFeePerGas() == null) {
+			if (result.getMaxFeePerGas() == null) {
 				Block b = cfx.getBlockByEpoch(Epoch.latestState()).sendAndGet().get();
 
-				BigInteger maxFeePerGas = b.getBaseFeePerGas().multiply(new BigInteger("2")).add(this.tx.getMaxPriorityFeePerGas());
-				this.tx.setMaxFeePerGas(maxFeePerGas);
+				BigInteger maxFeePerGas = b.getBaseFeePerGas().multiply(new BigInteger("2")).add(result.getMaxPriorityFeePerGas());
+				result.setMaxFeePerGas(maxFeePerGas);
 			}
 		} else {
-			if (this.tx.getGasPrice() == null) {
+			if (result.getGasPrice() == null) {
 				BigInteger gasPrice = cfx.getGasPrice().sendAndGet();
-				this.tx.setGasPrice(gasPrice);
+				result.setGasPrice(gasPrice);
 			}
 		}
 
-//		if (this.tx.getTo() == null) {
-//			this.tx.setTo(null);
-//		}
-		
-		if (this.tx.getValue() == null) {
-			this.tx.setValue(BigInteger.ZERO);
+		if (result.getValue() == null) {
+			result.setValue(BigInteger.ZERO);
 		}
 		
-		if (this.tx.getEpochHeight() == null) {
-			this.tx.setEpochHeight(cfx.getEpochNumber().sendAndGet());
+		if (result.getEpochHeight() == null) {
+			result.setEpochHeight(cfx.getEpochNumber().sendAndGet());
 		}
 		
-		if (this.tx.getChainId() == null) {
-			this.tx.setChainId(cfx.getChainId());
+		if (result.getChainId() == null) {
+			result.setChainId(cfx.getChainId());
 		}
 		
-		return this.tx;
+		return result;
+	}
+
+	private static RawTransaction copyTransaction(RawTransaction source) {
+		RawTransaction copy = new RawTransaction();
+		copy.setType(source.getType());
+		copy.setNonce(source.getNonce());
+		copy.setGasPrice(source.getGasPrice());
+		copy.setMaxPriorityFeePerGas(source.getMaxPriorityFeePerGas());
+		copy.setMaxFeePerGas(source.getMaxFeePerGas());
+		copy.setGas(source.getGas());
+		copy.setTo(source.getTo());
+		copy.setValue(source.getValue());
+		copy.setStorageLimit(source.getStorageLimit());
+		copy.setEpochHeight(source.getEpochHeight());
+		copy.setChainId(source.getChainId());
+		copy.setData(source.getData());
+		if (source.getAccessList() != null) {
+			copy.setAccessList(new ArrayList<>(source.getAccessList()));
+		}
+		return copy;
+	}
+
+	private static void validateFeeAndType(RawTransaction tx) {
+		BigInteger type = tx.getType();
+		if (type != null
+				&& !Objects.equals(type, RawTransaction.TYPE_LEGACY)
+				&& !Objects.equals(type, RawTransaction.TYPE_2930)
+				&& !Objects.equals(type, RawTransaction.TYPE_1559)) {
+			throw new IllegalArgumentException("Unsupported transaction type: " + type);
+		}
+
+		boolean hasEip1559Fee = tx.getMaxFeePerGas() != null || tx.getMaxPriorityFeePerGas() != null;
+		if (tx.getGasPrice() != null && hasEip1559Fee) {
+			throw new IllegalArgumentException("gasPrice cannot be set together with maxFeePerGas or maxPriorityFeePerGas");
+		}
+		if (tx.getMaxPriorityFeePerGas() != null && tx.getMaxFeePerGas() != null
+				&& tx.getMaxPriorityFeePerGas().compareTo(tx.getMaxFeePerGas()) > 0) {
+			throw new IllegalArgumentException("maxPriorityFeePerGas cannot exceed maxFeePerGas");
+		}
 	}
 	
-	private void estimateLimit(Cfx cfx) {
-		if (this.tx.getGas() != null && this.tx.getStorageLimit() != null) {
+	private void estimateLimit(Cfx cfx, RawTransaction target) {
+		if (target.getGas() != null && target.getStorageLimit() != null) {
 			return;
 		}
 		
 		Call call = new Call();
 		call.setFrom(this.from);
 		
-		Address to = this.tx.getTo();
+		Address to = target.getTo();
 		if (to != null) {
 			call.setTo(to);
 		}
 		
-		BigInteger value = this.tx.getValue();
+		BigInteger value = target.getValue();
 		if (value != null) {
 			call.setValue(value);
 		}
 		
-		String data = this.tx.getData();
+		String data = target.getData();
 		if (!Strings.isEmpty(data)) {
 			call.setData(data);
 		}
 		
 		UsedGasAndCollateral estimation = cfx.estimateGasAndCollateral(call).sendAndGet();
 		
-		if (this.tx.getGas() == null) {
-//			BigDecimal gasLimit = new BigDecimal(estimation.getGasUsed()).multiply(this.gasOverflowRatio);
-			this.tx.setGas(estimation.getGasUsed());
+		if (target.getGas() == null) {
+			target.setGas(estimation.getGasLimit());
 		}
 		
-		if (this.tx.getStorageLimit() == null) {
+		if (target.getStorageLimit() == null) {
 			BigDecimal storageLimit = new BigDecimal(estimation.getStorageCollateralized()).multiply(this.collateralOverflowRatio);
-			this.tx.setStorageLimit(storageLimit.toBigInteger());
+			target.setStorageLimit(storageLimit.toBigInteger());
 		}
 	}
 
