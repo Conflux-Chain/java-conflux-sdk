@@ -40,7 +40,7 @@ public class ERC1155 extends ContractCall {
     }
 
     public BigInteger balanceOf(CfxAddress account, BigInteger id) throws RpcException {
-        return this.balanceOf(account.getABIAddress(), id);
+        return this.balanceOf(account.getABIAddress(this.getContractAddress().getNetworkId()), id);
     }
 
     public String uri(BigInteger id) throws RpcException {
@@ -63,7 +63,8 @@ public class ERC1155 extends ContractCall {
     }
 
     public Boolean isApprovedForAll(CfxAddress owner, CfxAddress operator) throws RpcException {
-        return this.isApprovedForAll(owner.getABIAddress(), operator.getABIAddress());
+        int netId = this.getContractAddress().getNetworkId();
+        return this.isApprovedForAll(owner.getABIAddress(netId), operator.getABIAddress(netId));
     }
 
     public Boolean isApprovedForAll(String hexOwner, String operator) throws RpcException {
@@ -79,7 +80,7 @@ public class ERC1155 extends ContractCall {
     }
 
     public String setApprovalForAll(Account.Option option, CfxAddress operator, boolean approved) throws Exception {
-        return this.setApprovalForAll(option, operator.getABIAddress(), approved);
+        return this.setApprovalForAll(option, operator.getABIAddress(this.getContractAddress().getNetworkId()), approved);
     }
 
     public String safeTransferFrom(Account.Option option, Address from, Address to, BigInteger tokenId, BigInteger amount, byte[] data) throws Exception {
@@ -87,7 +88,8 @@ public class ERC1155 extends ContractCall {
     }
 
     public String safeTransferFrom(Account.Option option, CfxAddress from, CfxAddress to, BigInteger tokenId, BigInteger amount, byte[] data) throws Exception {
-        return this.safeTransferFrom(option, from.getABIAddress(), to.getABIAddress(), tokenId, amount, data);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.safeTransferFrom(option, from.getABIAddress(netId), to.getABIAddress(netId), tokenId, amount, data);
     }
 
     public String safeTransferFrom(Account.Option option, String hexFrom, String hexTo, BigInteger tokenId, BigInteger amount, byte[] data) throws Exception {
@@ -108,7 +110,8 @@ public class ERC1155 extends ContractCall {
     }
 
     public String safeBatchTransferFrom(Account.Option option, CfxAddress from, CfxAddress to, List<BigInteger> tokenIds, List<BigInteger> amounts, byte[] data) throws Exception {
-        return this.safeBatchTransferFrom(option, from.getABIAddress(), to.getABIAddress(), tokenIds, amounts, data);
+        int netId = this.getContractAddress().getNetworkId();
+        return this.safeBatchTransferFrom(option, from.getABIAddress(netId), to.getABIAddress(netId), tokenIds, amounts, data);
     }
 
     public String safeBatchTransferFrom(Account.Option option, String hexFrom, String hexTo, List<BigInteger> tokenIds, List<BigInteger> amounts, byte[] data) throws Exception {
@@ -124,7 +127,7 @@ public class ERC1155 extends ContractCall {
     }
 
     public String _mint(Account.Option option, CfxAddress to, BigInteger id, BigInteger amount, byte[] data) throws Exception {
-        return this._mint(option, to.getABIAddress(), id, amount, data);
+        return this._mint(option, to.getABIAddress(this.getContractAddress().getNetworkId()), id, amount, data);
     }
 
     public String _mintBatch(Account.Option option, Address to, List<BigInteger> ids, List<BigInteger> amounts, byte[] data) throws Exception {
@@ -144,6 +147,6 @@ public class ERC1155 extends ContractCall {
     }
 
     public String _mintBatch(Account.Option option, CfxAddress to, List<BigInteger> ids, List<BigInteger> amounts, byte[] data) throws Exception {
-        return this._mintBatch(option, to.getABIAddress(), ids, amounts, data);
+        return this._mintBatch(option, to.getABIAddress(this.getContractAddress().getNetworkId()), ids, amounts, data);
     }
 }

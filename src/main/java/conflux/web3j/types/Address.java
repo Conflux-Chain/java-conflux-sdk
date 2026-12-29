@@ -32,10 +32,14 @@ public class Address {
     }
 
     public Address(String hexAddress, int netId) throws AddressException {
-        this.address = Address.encode(hexAddress, netId);
-        this.addressType = Address.addressType(hexAddress);
+        if (hexAddress == null) {
+            throw new AddressException("Invalid argument");
+        }
+        byte[] addressBuffer = addressBufferFromHex(hexAddress);
+        this.address = Address.encode(addressBuffer, netId);
+        this.addressType = Address.addressType(addressBuffer);
         this.netId = netId;
-        this.hexAddress = hexAddress;
+        this.hexAddress = "0x" + BaseEncoding.base16().encode(addressBuffer).toLowerCase(Locale.ROOT);
     }
 
     public Address(byte[] addressBuffer, int netId) throws AddressException {
@@ -72,8 +76,7 @@ public class Address {
     }
 
     public String getMappedEVMSpaceAddress() {
-        String hexAddr =  this.getHexAddress();
-        hexAddr = hexAddr.substring(2, hexAddr.length());
+        String hexAddr = Numeric.cleanHexPrefix(this.getHexAddress());
         byte[] t = Hash.sha3(Numeric.hexStringToByteArray(hexAddr));
 
         byte[] mappedBuf = new byte[20];
@@ -84,6 +87,15 @@ public class Address {
 
     public org.web3j.abi.datatypes.Address getABIAddress() {
         return new org.web3j.abi.datatypes.Address(this.hexAddress);
+    }
+
+    public org.web3j.abi.datatypes.Address getABIAddress(int expectedNetId) {
+        if (this.netId != expectedNetId) {
+            throw new IllegalArgumentException(
+                    String.format("Address networkId (%d) does not match expected networkId (%d)",
+                            this.netId, expectedNetId));
+        }
+        return this.getABIAddress();
     }
 
     public String toString() {

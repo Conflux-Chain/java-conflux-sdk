@@ -19,37 +19,44 @@ import conflux.web3j.response.UsedGasAndCollateral;
 
 public class ContractCall {
 	
-	private Call call = new Call();
-	
-	private Cfx cfx;
+	private final Cfx cfx;
+	private final Address contractAddress;
+	private Address from;
+	private BigInteger nonce;
+	private BigInteger gasPrice;
+	private BigInteger gas;
+	private BigInteger value;
 	private Epoch epoch;
 	
 	public ContractCall(Cfx cfx, Address contractAddress) {
 		this.cfx = cfx;
-		this.call.setTo(contractAddress);
+		this.contractAddress = contractAddress;
+	}
+
+	protected Address getContractAddress() {
+		return this.contractAddress;
 	}
 	
 	public ContractCall buildFrom(Address from) {
-		this.call.setFrom(from);
-		BigInteger nonce = this.epoch == null
+		this.from = from;
+		this.nonce = this.epoch == null
 				? this.cfx.getNonce(from).sendAndGet()
 				: this.cfx.getNonce(from, this.epoch).sendAndGet();
-		this.call.setNonce(nonce);
 		return this;
 	}
 	
 	public ContractCall buildGasPrice(BigInteger price) {
-		this.call.setGasPrice(price);
+		this.gasPrice = price;
 		return this;
 	}
 	
 	public ContractCall buildGasLimit(BigInteger gas) {
-		this.call.setGas(gas);
+		this.gas = gas;
 		return this;
 	}
 	
 	public ContractCall buildValue(BigInteger value) {
-		this.call.setValue(value);
+		this.value = value;
 		return this;
 	}
 	
@@ -59,30 +66,40 @@ public class ContractCall {
 	}
 	
 	public Request<UsedGasAndCollateral, UsedGasAndCollateral.Response> estimateGasAndCollateral(String method, Type<?>... args) {
-		this.buildData(method, args);
+		Call call = this.createCall(method, args);
+		Epoch targetEpoch = this.epoch;
 		
-		return this.epoch == null
-				? this.cfx.estimateGasAndCollateral(this.call)
-				: this.cfx.estimateGasAndCollateral(this.call, this.epoch);
+		return targetEpoch == null
+				? this.cfx.estimateGasAndCollateral(call)
+				: this.cfx.estimateGasAndCollateral(call, targetEpoch);
 	}
 	
-	private void buildData(String method, Type<?>... args) {
+	private Call createCall(String method, Type<?>... args) {
+		Call call = new Call();
+		call.setTo(this.contractAddress);
+		call.setFrom(this.from);
+		call.setNonce(this.nonce);
+		call.setGasPrice(this.gasPrice);
+		call.setGas(this.gas);
+		call.setValue(this.value);
+
 		if (method == null || method.isEmpty()) {
-			this.call.setData(null);
-			return;
+			call.setData(null);
+		} else {
+			Function function = new Function(method, Arrays.asList(args), Collections.emptyList());
+			String data = FunctionEncoder.encode(function);
+			call.setData(data);
 		}
-		
-		Function function = new Function(method, Arrays.asList(args), Collections.emptyList());
-		String data = FunctionEncoder.encode(function);
-		this.call.setData(data);
+		return call;
 	}
 	
 	public Request<String, StringResponse> call(String method, Type<?>... args) {
-		this.buildData(method, args);
+		Call call = this.createCall(method, args);
+		Epoch targetEpoch = this.epoch;
 		
-		return this.epoch == null
-				? this.cfx.call(this.call)
-				: this.cfx.call(this.call, this.epoch);
+		return targetEpoch == null
+				? this.cfx.call(call)
+				: this.cfx.call(call, targetEpoch);
 	}
 
 	public <D, T extends Type<D>> D callAndGet(Class<T> returnType, String method, Type<?>... args) {
