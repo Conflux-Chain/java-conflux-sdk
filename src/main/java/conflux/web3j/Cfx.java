@@ -188,6 +188,7 @@ public interface Cfx extends Closeable, CfxPubSub {
 			return new SendTransactionResult(response.getError());
 		}
 		
+		// hashes the decoded bytes, unlike Hash.sha3String
 		String expected = Hash.sha3(hexEncoded);
 		if (!expected.equalsIgnoreCase(response.getValue())) {
 			throw RpcException.unexpectedTxHash(expected, response.getValue());

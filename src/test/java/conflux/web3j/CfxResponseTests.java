@@ -48,6 +48,16 @@ public class CfxResponseTests {
 		assertEquals(TX_HASH, cfx("0x1", "\"result\":\"" + TX_HASH + "\"").sendRawTransactionAndGet(RAW_TX).getTxHash());
 	}
 
+	/** A mainnet transaction with the hash that the node reports for it. */
+	@Test
+	public void testSendRawTransactionAcceptsHashOfRealTransaction() {
+		String rawTx = "0xf875f183166900843b9aca00830438749487799b7c590833011f0b6e396377be76035e9e2880808409c0fbfb820405842711502101"
+				+ "a0c4f759857d99b14d2ce244900330dd09dc9f98698f9a5287266d9cdd8b35794a"
+				+ "a01f957525b8c348510f4f63d82e7c10f224af7ccc7cb92555709e15a4dae89957";
+		String txHash = "0x804948e7b8c84765d3f86b515a825269eb923a421f4c971e54c41887333f4e6d";
+		assertEquals(txHash, cfx("0x405", "\"result\":\"" + txHash + "\"").sendRawTransactionAndGet(rawTx).getTxHash());
+	}
+
 	@Test
 	public void testSendRawTransactionRejectsOtherHash() {
 		for (String result : new String[]{"\"" + OTHER_HASH + "\"", "\"not-a-hash\"", "null"}) {
