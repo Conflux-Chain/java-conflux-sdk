@@ -2,12 +2,19 @@ package conflux.web3j;
 
 import java.io.File;
 import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -15,6 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import conflux.web3j.types.Address;
 import org.web3j.crypto.CipherException;
@@ -94,6 +102,14 @@ public class AccountManager {
 	public String getDirectory() {
 		return this.dir;
 	}
+
+	/**
+	 * Get the network ID configured for this AccountManager.
+	 * @return networkId.
+	 */
+	public int getNetworkId() {
+		return this.networkId;
+	}
 	
 	/**
 	 * Get the default directory to store key files.
@@ -122,26 +138,86 @@ public class AccountManager {
 	}
 	
 	protected Address createKeyFile(String password, ECKeyPair ecKeyPair) throws Exception {
+		return this.writeKeyFile(password, ecKeyPair, null);
+	}
+
+	private Address writeKeyFile(String password, ECKeyPair ecKeyPair, Path targetPath) throws Exception {
+		if (password == null) {
+			throw new IllegalArgumentException("Password must not be null");
+		}
+		validatePrivateKeyScalar(ecKeyPair == null ? null : ecKeyPair.getPrivateKey());
+
 		WalletFile walletFile = Wallet.createStandard(password, ecKeyPair);
 		walletFile.setAddress(AddressType.User.normalize(walletFile.getAddress()));
 
-		String filename = String.format("%s%s%s", keyfilePrefix, walletFile.getAddress(), keyfileExt);
-		Path keyfilePath = this.dirPath.resolve(filename);
+		Path keyfilePath = targetPath != null
+				? targetPath
+				: this.dirPath.resolve(String.format("%s%s%s", keyfilePrefix, walletFile.getAddress(), keyfileExt));
 		byte[] content = objectMapper.writeValueAsBytes(walletFile);
 
+		Path tempFile = createTempKeyFile();
 		try {
-			Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
-			if (!Files.exists(keyfilePath)) {
-				Files.createFile(keyfilePath, PosixFilePermissions.asFileAttribute(ownerOnly));
-			} else {
-				Files.setPosixFilePermissions(keyfilePath, ownerOnly);
+			Files.write(tempFile, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
+			try {
+				Files.move(tempFile, keyfilePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				Files.move(tempFile, keyfilePath, StandardCopyOption.REPLACE_EXISTING);
 			}
-			Files.write(keyfilePath, content, StandardOpenOption.TRUNCATE_EXISTING);
-		} catch (UnsupportedOperationException e) {
-			Files.write(keyfilePath, content);
+		} catch (Exception e) {
+			Files.deleteIfExists(tempFile);
+			throw e;
 		}
 
 		return new Address(walletFile.getAddress(), this.networkId);
+	}
+
+	private List<Path> findKeyFiles(String hexAddress) throws IOException {
+		try (Stream<Path> stream = Files.list(this.dirPath)) {
+			return stream
+					.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
+					.collect(Collectors.toList());
+		}
+	}
+
+	private Path createTempKeyFile() throws IOException {
+		try {
+			Set<PosixFilePermission> ownerOnly = PosixFilePermissions.fromString("rw-------");
+			return Files.createTempFile(this.dirPath, keyfilePrefix, ".tmp",
+					PosixFilePermissions.asFileAttribute(ownerOnly));
+		} catch (UnsupportedOperationException e) {
+			Path tempFile = Files.createTempFile(this.dirPath, keyfilePrefix, ".tmp");
+			File file = tempFile.toFile();
+			file.setReadable(false, false);
+			file.setWritable(false, false);
+			file.setExecutable(false, false);
+			file.setReadable(true, true);
+			file.setWritable(true, true);
+			return tempFile;
+		}
+	}
+
+	static ECKeyPair parseAndValidatePrivateKey(String privateKey) {
+		if (privateKey == null) {
+			throw new IllegalArgumentException("Private key must not be null");
+		}
+		String trimmed = privateKey.trim();
+		if (trimmed.isEmpty() || trimmed.startsWith("-") || trimmed.startsWith("+")) {
+			throw new IllegalArgumentException("Invalid private key format");
+		}
+		String clean = Numeric.cleanHexPrefix(trimmed);
+		if (clean.isEmpty() || !clean.matches("[0-9a-fA-F]+")) {
+			throw new IllegalArgumentException("Invalid private key hex format");
+		}
+		BigInteger key = new BigInteger(clean, 16);
+		validatePrivateKeyScalar(key);
+		return ECKeyPair.create(key);
+	}
+
+	static void validatePrivateKeyScalar(BigInteger privateKey) {
+		BigInteger curveN = Sign.CURVE_PARAMS.getN();
+		if (privateKey == null || privateKey.compareTo(BigInteger.ONE) < 0 || privateKey.compareTo(curveN) >= 0) {
+			throw new IllegalArgumentException("Private key scalar must be in the interval [1, n - 1]");
+		}
 	}
 
 	private static String unlockedKey(Address address) {
@@ -184,6 +260,10 @@ public class AccountManager {
 	}
 	
 	private Optional<Address> imports(Credentials credentials, String password) throws Exception {
+		if (credentials == null || credentials.getEcKeyPair() == null) {
+			throw new IllegalArgumentException("Credentials must not be null");
+		}
+		validatePrivateKeyScalar(credentials.getEcKeyPair().getPrivateKey());
 		String hexAddress = AddressType.User.normalize(credentials.getAddress());
 		Address address = new Address(hexAddress, this.networkId);
 		if (this.exists(address)) {
@@ -216,7 +296,8 @@ public class AccountManager {
 	 * @throws Exception if create file failed
 	 */
 	public Optional<Address> imports(String privateKey, String password) throws Exception {
-		return this.imports(Credentials.create(privateKey), password);
+		ECKeyPair keyPair = parseAndValidatePrivateKey(privateKey);
+		return this.imports(Credentials.create(keyPair), password);
 	}
 	
 	/**
@@ -232,17 +313,49 @@ public class AccountManager {
 	}
 	
 	/**
+	 * Delete the key file of specified account from key store after verifying the password.
+	 * It will also clear the record if the specified account is unlocked.
+	 * @param address account address to delete.
+	 * @param password password to verify ownership of the key file.
+	 * @return <code>false</code> if the specified account not found. Otherwise, <code>true</code>.
+	 * @throws Exception if password verification or file delete failed
+	 */
+	public boolean delete(Address address, String password) throws Exception {
+		if (password == null) {
+			throw new IllegalArgumentException("Password must not be null");
+		}
+		String hexAddress = address.getHexAddress();
+		List<Path> files = this.findKeyFiles(hexAddress);
+		
+		if (files.isEmpty()) {
+			return false;
+		}
+
+		for (Path file : files) {
+			WalletUtils.loadCredentials(password, file.toString());
+		}
+		
+		for (Path file : files) {
+			Files.delete(file.normalize());
+		}
+		
+		this.unlocked.remove(unlockedKey(address));
+		
+		return true;
+	}
+
+	/**
 	 * Delete the key file of specified account from key store.
 	 * It will also clear the record if the specified account is unlocked.
 	 * @param address account address to delete.
 	 * @return <code>false</code> if the specified account not found. Otherwise, <code>true</code>.
-	 * @throws Exception  if file delete failed
+	 * @throws Exception if file delete failed
+	 * @deprecated Use {@link #delete(Address, String)} to require password verification before deleting a keyfile.
 	 */
+	@Deprecated
 	public boolean delete(Address address) throws Exception {
 		String hexAddress = address.getHexAddress();
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(hexAddress);
 		
 		if (files.isEmpty()) {
 			return false;
@@ -266,17 +379,22 @@ public class AccountManager {
 	 * @throws Exception if file read failed
 	 */
 	public boolean update(Address address, String password, String newPassword) throws Exception {
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(address.getHexAddress()))
-				.collect(Collectors.toList());
+		if (password == null) {
+			throw new IllegalArgumentException("Password must not be null");
+		}
+		if (newPassword == null) {
+			throw new IllegalArgumentException("New password must not be null");
+		}
+		List<Path> files = this.findKeyFiles(address.getHexAddress());
 		
 		if (files.isEmpty()) {
 			return false;
 		}
 		
-		ECKeyPair ecKeyPair = WalletUtils.loadCredentials(password, files.get(0).toString()).getEcKeyPair();
-		Files.delete(files.get(0).normalize());
-		this.createKeyFile(newPassword, ecKeyPair);
+		Path existingFile = files.get(0).normalize();
+		ECKeyPair ecKeyPair = WalletUtils.loadCredentials(password, existingFile.toString()).getEcKeyPair();
+		this.writeKeyFile(newPassword, ecKeyPair, existingFile);
+		this.unlocked.remove(unlockedKey(address));
 		
 		return true;
 	}
@@ -311,9 +429,7 @@ public class AccountManager {
 	 */
 	public boolean unlock(Address address, String password, Duration... timeout) throws Exception {
 		String hexAddress = address.getHexAddress();
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(hexAddress);
 		
 		if (files.isEmpty()) {
 			return false;
@@ -324,9 +440,9 @@ public class AccountManager {
 		UnlockedItem item;
 		
 		if (timeout != null && timeout.length > 0 && timeout[0] != null && timeout[0].compareTo(Duration.ZERO) > 0) {
-			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.of(timeout[0]));
+			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.of(timeout[0]), password);
 		} else {
-			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.empty());
+			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.empty(), password);
 		}
 		
 		this.unlocked.put(unlockedKey(address), item);
@@ -354,6 +470,22 @@ public class AccountManager {
 	 * @throws Exception if get keypair failed
 	 */
 	public String signTransaction(RawTransaction tx, Address address, String... password) throws Exception {
+		if (tx == null) {
+			throw new IllegalArgumentException("Transaction must not be null");
+		}
+		if (tx.getChainId() == null) {
+			throw new IllegalArgumentException("Transaction chainId must not be null");
+		}
+		if (!BigInteger.valueOf(this.networkId).equals(tx.getChainId())) {
+			throw new IllegalArgumentException(
+					String.format("AccountManager networkId (%d) does not match transaction chainId (%s)",
+							this.networkId, tx.getChainId()));
+		}
+		if (address != null && !BigInteger.valueOf(address.getNetworkId()).equals(tx.getChainId())) {
+			throw new IllegalArgumentException(
+					String.format("Sender address networkId (%d) does not match transaction chainId (%s)",
+							address.getNetworkId(), tx.getChainId()));
+		}
 		ECKeyPair ecKeyPair = this.getEcKeyPair(address, password);
 		return tx.sign(ecKeyPair);
 	}
@@ -375,16 +507,16 @@ public class AccountManager {
 			return item.getEcKeyPair();
 		} else {
 			if (item != null) {
-				if (!item.expired()) {
+				if (item.expired()) {
+					this.unlocked.remove(address);
+				} else if (item.matchesPassword(password[0])) {
 					return item.getEcKeyPair();
+				} else {
+					throw new CipherException("Invalid password provided");
 				}
-				
-				this.unlocked.remove(address);
 			}
 			
-			List<Path> files = Files.list(this.dirPath)
-					.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(address))
-					.collect(Collectors.toList());
+			List<Path> files = this.findKeyFiles(address);
 			
 			if (files.isEmpty()) {
 				throw new IllegalArgumentException("account not found");
@@ -394,13 +526,21 @@ public class AccountManager {
 		}
 	}
 	
+	/**
+	 * Sign a message with the specified account.
+	 * When {@code needToHash} is {@code true}, the Conflux personal-sign prefix
+	 * ({@code "\u0019Conflux Signed Message:\n" + message.length}) is applied before hashing.
+	 * When {@code needToHash} is {@code false}, {@code message} is signed directly as a raw 32-byte hash without domain prefix.
+	 */
 	public String signMessage(byte[] message, boolean needToHash, Address address, String... password) throws Exception {
 		ECKeyPair ecKeyPair = this.getEcKeyPair(address, password);
 		return signMessage(message, needToHash, ecKeyPair);
 	}
 	
 	public static String signMessage(byte[] message, boolean needToHash, ECKeyPair ecKeyPair) {
-		Sign.SignatureData data = Sign.signMessage(message, ecKeyPair, needToHash);
+		Sign.SignatureData data = needToHash
+				? conflux.web3j.crypto.Sign.signPrefixedMessage(message, ecKeyPair)
+				: Sign.signMessage(message, ecKeyPair, false);
 		
 		byte[] rsv = new byte[data.getR().length + data.getS().length + data.getV().length];
 		System.arraycopy(data.getR(), 0, rsv, 0, data.getR().length);
@@ -412,11 +552,17 @@ public class AccountManager {
 }
 
 class UnlockedItem {
+	private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 	private ECKeyPair ecKeyPair;
 	private Optional<Instant> until;
+	private final byte[] passwordSalt;
+	private final byte[] passwordHash;
 	
-	public UnlockedItem(ECKeyPair ecKeyPair, Optional<Duration> timeout) {
+	public UnlockedItem(ECKeyPair ecKeyPair, Optional<Duration> timeout, String password) {
 		this.ecKeyPair = ecKeyPair;
+		this.passwordSalt = new byte[16];
+		SECURE_RANDOM.nextBytes(this.passwordSalt);
+		this.passwordHash = hashPassword(this.passwordSalt, password);
 		
 		if (!timeout.isPresent()) {
 			this.until = Optional.empty();
@@ -424,9 +570,24 @@ class UnlockedItem {
 			this.until = Optional.of(Instant.now().plusNanos(timeout.get().toNanos()));
 		}
 	}
+
+	private static byte[] hashPassword(byte[] salt, String password) {
+		try {
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			digest.update(salt);
+			digest.update((password == null ? "" : password).getBytes(StandardCharsets.UTF_8));
+			return digest.digest();
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 not available", e);
+		}
+	}
 	
 	public ECKeyPair getEcKeyPair() {
 		return ecKeyPair;
+	}
+
+	public boolean matchesPassword(String candidate) {
+		return MessageDigest.isEqual(this.passwordHash, hashPassword(this.passwordSalt, candidate));
 	}
 	
 	public boolean expired() {

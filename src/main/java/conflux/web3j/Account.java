@@ -14,6 +14,7 @@ import org.web3j.abi.datatypes.Function;
 import org.web3j.abi.datatypes.Type;
 import org.web3j.crypto.Credentials;
 import org.web3j.crypto.ECKeyPair;
+import org.web3j.crypto.Keys;
 import org.web3j.crypto.MnemonicUtils;
 import org.web3j.utils.Numeric;
 import org.web3j.utils.Strings;
@@ -48,9 +49,31 @@ public class Account {
 	}
 
 	public Account(Cfx cfx, Address address, ECKeyPair ecKeyPair) {
+		if (address == null) {
+			throw new IllegalArgumentException("Address must not be null");
+		}
+		if (ecKeyPair == null) {
+			throw new IllegalArgumentException("ECKeyPair must not be null");
+		}
+		if (cfx != null && address.getNetworkId() != cfx.getIntNetworkId()) {
+			throw new IllegalArgumentException(
+					String.format("Address networkId (%d) does not match Cfx networkId (%d)",
+							address.getNetworkId(), cfx.getIntNetworkId()));
+		}
+		AccountManager.validatePrivateKeyScalar(ecKeyPair.getPrivateKey());
+		ECKeyPair rebuilt = ECKeyPair.create(ecKeyPair.getPrivateKey());
+		if (ecKeyPair.getPublicKey() != null && !ecKeyPair.getPublicKey().equals(rebuilt.getPublicKey())) {
+			throw new IllegalArgumentException("ECKeyPair public key does not match private key");
+		}
+		String derivedHex = AddressType.User.normalize(Keys.getAddress(rebuilt));
+		if (!derivedHex.equalsIgnoreCase(address.getHexAddress())) {
+			throw new IllegalArgumentException(
+					String.format("Address (%s) does not match ECKeyPair address (%s)",
+							address.getHexAddress(), derivedHex));
+		}
 		this.cfx = cfx;
 		this.address = address;
-		this.ecKeyPair = ecKeyPair;
+		this.ecKeyPair = rebuilt;
 	}
 	
 	public static Account unlock(Cfx cfx, AccountManager am, Address address, String password) throws Exception {
@@ -58,6 +81,25 @@ public class Account {
 	}
 	
 	public static Account unlock(Cfx cfx, AccountManager am, Address address, String password, Duration unlockTimeout) throws Exception {
+		if (am == null) {
+			throw new IllegalArgumentException("AccountManager must not be null");
+		}
+		if (address == null) {
+			throw new IllegalArgumentException("Address must not be null");
+		}
+		if (address.getNetworkId() != am.getNetworkId()) {
+			throw new IllegalArgumentException(
+					String.format("Address networkId (%d) does not match AccountManager networkId (%d)",
+							address.getNetworkId(), am.getNetworkId()));
+		}
+		if (cfx != null) {
+			int cfxNetId = cfx.getIntNetworkId();
+			if (am.getNetworkId() != cfxNetId) {
+				throw new IllegalArgumentException(
+						String.format("AccountManager networkId (%d) does not match Cfx networkId (%d)",
+								am.getNetworkId(), cfxNetId));
+			}
+		}
 		if (!am.unlock(address, password, unlockTimeout)) {
 			throw new Exception("account not found in keystore");
 		}
@@ -68,7 +110,8 @@ public class Account {
 	}
 	
 	public static Account create(Cfx cfx, String privateKey) throws AddressException {
-		Credentials credentials = Credentials.create(privateKey);
+		ECKeyPair keyPair = AccountManager.parseAndValidatePrivateKey(privateKey);
+		Credentials credentials = Credentials.create(keyPair);
 		String hexAddress = AddressType.User.normalize(credentials.getAddress());
 		Address address = new Address(hexAddress, cfx.getIntNetworkId());
 		Account account = new Account(cfx, address);
@@ -102,6 +145,7 @@ public class Account {
 		return this.address.getMappedEVMSpaceAddress();
 	}
 
+	@JsonIgnore
 	public BigInteger getPoolNonce() {
 		return cfx.txpoolNextNonce(this.address).sendAndGet();
 	}
@@ -147,7 +191,7 @@ public class Account {
 		return this.mustSend(tx);
 	}
 
-	private RawTransaction buildRawTransaction(Option option, Address to, String data) {
+	protected RawTransaction buildRawTransaction(Option option, Address to, String data) {
 		return option.buildTx(this.cfx, this.address, this.getPoolNonce(), to, data);
 	}
 
@@ -273,61 +317,51 @@ public class Account {
 			return this;
 		}
 		
-		private void applyDefault(Cfx cfx, Address from, Address to, String data) {
-			if (this.epochHeight == null) {
-				this.epochHeight = cfx.getEpochNumber().sendAndGet();
-			}
-			
-			// do not estimate if user specified gas and storage limits
-			if (this.gasLimit != null && this.storageLimit != null) {
-				return;
-			}
-			
-			// transfer funds without data
-			if (Strings.isEmpty(data) && to != null) {
-				switch (to.getType()) {
-				case Null:
-				case User:
-					this.gasLimit = CfxUnit.DEFAULT_GAS_LIMIT;
-					this.storageLimit = BigInteger.ZERO;
-					return;
-				default:
-					break;
+		public RawTransaction buildTx(Cfx cfx, Address from, BigInteger nonce, Address to, String data) {
+			BigInteger resolvedEpochHeight = this.epochHeight != null
+					? this.epochHeight
+					: cfx.getEpochNumber().sendAndGet();
+
+			BigInteger resolvedGasLimit = this.gasLimit;
+			BigInteger resolvedStorageLimit = this.storageLimit;
+
+			if (resolvedGasLimit == null || resolvedStorageLimit == null) {
+				boolean isPlainTransfer = Strings.isEmpty(data) && to != null
+						&& (to.getType() == AddressType.Null || to.getType() == AddressType.User);
+				if (isPlainTransfer) {
+					if (resolvedGasLimit == null) {
+						resolvedGasLimit = CfxUnit.DEFAULT_GAS_LIMIT;
+					}
+					if (resolvedStorageLimit == null) {
+						resolvedStorageLimit = BigInteger.ZERO;
+					}
+				} else {
+					Call call = new Call();
+					if (from != null) {
+						call.setFrom(from);
+					}
+					if (to != null) {
+						call.setTo(to);
+					}
+					call.setValue(this.value);
+					if (!Strings.isEmpty(data)) {
+						call.setData(data);
+					}
+
+					UsedGasAndCollateral estimation = cfx.estimateGasAndCollateral(call).sendAndGet();
+
+					if (resolvedGasLimit == null) {
+						resolvedGasLimit = estimation.getGasLimit();
+					}
+					if (resolvedStorageLimit == null) {
+						resolvedStorageLimit = new BigDecimal(estimation.getStorageCollateralized())
+								.multiply(this.collateralOverflowRatio)
+								.toBigInteger();
+					}
 				}
 			}
-			
-			// deploy/call contract or transfer funds with data
-			Call call = new Call();
-			
-			if (from != null) {
-				call.setFrom(from);
-			}
-			
-			if (to != null) {
-				call.setTo(to);
-			}
-			
-			call.setValue(this.value);
-			
-			if (!Strings.isEmpty(data)) {
-				call.setData(data);
-			}
-			
-			UsedGasAndCollateral estimation = cfx.estimateGasAndCollateral(call).sendAndGet();
-			
-			if (this.gasLimit == null) {
-				this.gasLimit = estimation.getGasLimit();
-			}
-			
-			if (this.storageLimit == null) {
-				this.storageLimit = new BigDecimal(estimation.getStorageCollateralized()).multiply(this.collateralOverflowRatio).toBigInteger();
-			}
-		}
 
-		public RawTransaction buildTx(Cfx cfx, Address from, BigInteger nonce, Address to, String data) {
-			this.applyDefault(cfx, from, to, data);
-
-			RawTransaction tx = RawTransaction.create(nonce, this.gasLimit, to, this.value, this.storageLimit, this.epochHeight, data);
+			RawTransaction tx = RawTransaction.create(nonce, resolvedGasLimit, to, this.value, resolvedStorageLimit, resolvedEpochHeight, data);
 			
 			if (this.gasPrice != null) {
 				tx.setGasPrice(this.gasPrice);
@@ -346,6 +380,7 @@ public class Account {
 		}
 	}
 
+	@JsonIgnore
 	public String getPrivateKey() {
 		return Numeric.toHexStringNoPrefix(ecKeyPair.getPrivateKey());
 	}

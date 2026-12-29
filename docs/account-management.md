@@ -69,6 +69,8 @@ RawTransaction rawTx = RawTransaction.create(
     currentEpochNumber,   // epochHeight
     ""                         // data
 );
+// RawTransaction.create defaults to mainnet (1029); set chainId to match the AccountManager networkId
+rawTx.setChainId(BigInteger.valueOf(testNetChainId));
 
 Address addr = new Address("cfxtest:aak2rra2njvd77ezwjvx04kkds9fzagfe6d5r8e957");
 String signedTx = ac.signTransaction(rawTx, addr, "account-pwd");
