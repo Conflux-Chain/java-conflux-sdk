@@ -8,9 +8,11 @@ import java.util.Optional;
 
 import conflux.web3j.response.*;
 import conflux.web3j.types.Address;
+import org.web3j.crypto.Hash;
 import org.web3j.protocol.Web3jService;
 import org.web3j.protocol.core.Response;
 import org.web3j.protocol.http.HttpService;
+import org.web3j.utils.Numeric;
 
 import conflux.web3j.request.Call;
 import conflux.web3j.request.Epoch;
@@ -138,6 +140,10 @@ public interface Cfx extends Closeable, CfxPubSub {
 
 	<T,R extends Response<?> & HasValue<T>> Request<T, R> getCustomizedRequest(Class<R> responseType, String method, Object... params);
 	
+	/**
+	 * Waits, without a time limit, until the receipt is available. The receipt of a failed
+	 * transaction is returned as well, so check {@link Receipt#getOutcomeStatus()}.
+	 */
 	default Receipt waitForReceipt(String txHash) throws InterruptedException {
 		return this.waitForReceipt(txHash, 1000);
 	}
@@ -148,6 +154,11 @@ public interface Cfx extends Closeable, CfxPubSub {
 		while (!receipt.isPresent()) {
 			Thread.sleep(intervalMillis);
 			receipt = this.getTransactionReceipt(txHash).sendAndGet();
+		}
+		
+		String actual = receipt.get().getTransactionHash();
+		if (actual == null || !Numeric.cleanHexPrefix(actual).equalsIgnoreCase(Numeric.cleanHexPrefix(txHash))) {
+			throw RpcException.unexpectedTxHash(txHash, actual);
 		}
 		
 		return receipt.get();
@@ -163,12 +174,26 @@ public interface Cfx extends Closeable, CfxPubSub {
 		}
 	}
 	
+	/**
+	 * Sends a signed transaction.
+	 *
+	 * @throws RpcException if the endpoint returns another hash than the one of the signed
+	 *         transaction. The transaction may have been sent, so look it up by the expected
+	 *         hash in the message before sending it again.
+	 */
 	default SendTransactionResult sendRawTransactionAndGet(String hexEncoded) throws RpcException {
 		StringResponse response = this.sendRawTransaction(hexEncoded).sendWithRetry();
 		
-		return response.getError() == null
-				? new SendTransactionResult(response.getValue())
-				: new SendTransactionResult(response.getError());
+		if (response.getError() != null) {
+			return new SendTransactionResult(response.getError());
+		}
+		
+		String expected = Hash.sha3(hexEncoded);
+		if (!expected.equalsIgnoreCase(response.getValue())) {
+			throw RpcException.unexpectedTxHash(expected, response.getValue());
+		}
+		
+		return new SendTransactionResult(response.getValue());
 	}
 	
 }

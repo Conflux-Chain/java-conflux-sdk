@@ -51,6 +51,10 @@ class Web3j implements Web3 {
 		return this.networkId;
 	}
 	public int getIntNetworkId() {
+		if (this.networkId.bitLength() > 31) {
+			throw new IllegalStateException("network ID is not supported, the maximum is "
+					+ Integer.MAX_VALUE + ": " + this.networkId);
+		}
 		return this.networkId.intValue();
 	}
 	public BigInteger getChainId() {

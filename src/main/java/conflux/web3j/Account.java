@@ -150,10 +150,20 @@ public class Account {
 		return cfx.txpoolNextNonce(this.address).sendAndGet();
 	}
 	
+	/**
+	 * @throws IllegalArgumentException if the transaction chainId does not match the network
+	 *         of this account.
+	 */
 	public String sign(RawTransaction tx) throws Exception {
-		return this.ecKeyPair == null
-				? this.am.signTransaction(tx, this.getAddress())
-				: tx.sign(this.ecKeyPair);
+		if (this.ecKeyPair == null) {
+			return this.am.signTransaction(tx, this.getAddress());
+		}
+		if (!BigInteger.valueOf(this.address.getNetworkId()).equals(tx.getChainId())) {
+			throw new IllegalArgumentException(
+					String.format("Sender address networkId (%d) does not match transaction chainId (%s)",
+							this.address.getNetworkId(), tx.getChainId()));
+		}
+		return tx.sign(this.ecKeyPair);
 	}
 	
 	public SendTransactionResult send(String signedTx) throws Exception {

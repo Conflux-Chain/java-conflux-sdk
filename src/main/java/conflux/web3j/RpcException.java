@@ -11,6 +11,8 @@ public class RpcException extends RuntimeException {
 	public static final Error ERROR_IO_SEND = new Error(-1, "failed to send RPC request (IO error)");
 	public static final Error ERROR_INTERRUPTED = new Error(-2, "failed to send RPC request (interrupted)");
 	
+	public static final int CODE_UNEXPECTED_TX_HASH = -3;
+	
 	private Error error;
 	
 	public RpcException() {
@@ -44,6 +46,15 @@ public class RpcException extends RuntimeException {
 	
 	public static RpcException interrupted(InterruptedException e) {
 		return predefined(ERROR_INTERRUPTED, e);
+	}
+
+	/**
+	 * The endpoint answered with data for another transaction than the requested one.
+	 */
+	public static RpcException unexpectedTxHash(String expected, String actual) {
+		Error error = new Error(CODE_UNEXPECTED_TX_HASH, "RPC endpoint returned an unexpected transaction hash");
+		error.setData(String.format("expected = %s, actual = %s", expected, actual));
+		return new RpcException(error);
 	}
 
 	public Error getError() {

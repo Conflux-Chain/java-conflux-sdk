@@ -261,4 +261,21 @@ public class AccountTests {
         RlpList innerTx = (RlpList) outer.getValues().get(0);
         return ((RlpString) innerTx.getValues().get(0)).asPositiveBigInteger();
     }
+
+    @Test
+    public void testSignRejectsTransactionOfAnotherNetwork() throws Exception {
+        Cfx cfx = createStubCfx(1, new AtomicInteger(), new AtomicInteger(), null, new ArrayList<>());
+        Account account = Account.create(cfx, DUMMY_KEY_1);
+
+        RawTransaction tx = RawTransaction.create(BigInteger.ZERO, BigInteger.valueOf(21000), null,
+                BigInteger.ZERO, BigInteger.ZERO, BigInteger.ONE, "0x");
+        tx.setGasPrice(BigInteger.ONE);
+
+        // RawTransaction.create defaults to mainnet
+        assertThrows(IllegalArgumentException.class, () -> account.sign(tx));
+        tx.setChainId(null);
+        assertThrows(IllegalArgumentException.class, () -> account.sign(tx));
+        tx.setChainId(BigInteger.ONE);
+        assertEquals(tx.sign(ECKeyPair.create(Numeric.toBigInt(DUMMY_KEY_1))), account.sign(tx));
+    }
 }
