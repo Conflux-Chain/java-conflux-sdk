@@ -153,7 +153,7 @@ public class AccountManager {
 
 		Path tempFile = createTempKeyFile();
 		try {
-			Files.write(tempFile, content, StandardOpenOption.TRUNCATE_EXISTING);
+			Files.write(tempFile, content, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
 			try {
 				Files.move(tempFile, keyfilePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			} catch (AtomicMoveNotSupportedException e) {
@@ -181,7 +181,14 @@ public class AccountManager {
 			return Files.createTempFile(this.dirPath, keyfilePrefix, ".tmp",
 					PosixFilePermissions.asFileAttribute(ownerOnly));
 		} catch (UnsupportedOperationException e) {
-			return Files.createTempFile(this.dirPath, keyfilePrefix, ".tmp");
+			Path tempFile = Files.createTempFile(this.dirPath, keyfilePrefix, ".tmp");
+			File file = tempFile.toFile();
+			file.setReadable(false, false);
+			file.setWritable(false, false);
+			file.setExecutable(false, false);
+			file.setReadable(true, true);
+			file.setWritable(true, true);
+			return tempFile;
 		}
 	}
 
