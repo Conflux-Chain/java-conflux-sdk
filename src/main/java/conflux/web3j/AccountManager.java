@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import conflux.web3j.types.Address;
 import org.web3j.crypto.CipherException;
@@ -133,6 +134,10 @@ public class AccountManager {
 	}
 	
 	protected Address createKeyFile(String password, ECKeyPair ecKeyPair) throws Exception {
+		return this.writeKeyFile(password, ecKeyPair, null);
+	}
+
+	private Address writeKeyFile(String password, ECKeyPair ecKeyPair, Path targetPath) throws Exception {
 		if (password == null) {
 			throw new IllegalArgumentException("Password must not be null");
 		}
@@ -141,8 +146,9 @@ public class AccountManager {
 		WalletFile walletFile = Wallet.createStandard(password, ecKeyPair);
 		walletFile.setAddress(AddressType.User.normalize(walletFile.getAddress()));
 
-		String filename = String.format("%s%s%s", keyfilePrefix, walletFile.getAddress(), keyfileExt);
-		Path keyfilePath = this.dirPath.resolve(filename);
+		Path keyfilePath = targetPath != null
+				? targetPath
+				: this.dirPath.resolve(String.format("%s%s%s", keyfilePrefix, walletFile.getAddress(), keyfileExt));
 		byte[] content = objectMapper.writeValueAsBytes(walletFile);
 
 		Path tempFile = createTempKeyFile();
@@ -159,6 +165,14 @@ public class AccountManager {
 		}
 
 		return new Address(walletFile.getAddress(), this.networkId);
+	}
+
+	private List<Path> findKeyFiles(String hexAddress) throws IOException {
+		try (Stream<Path> stream = Files.list(this.dirPath)) {
+			return stream
+					.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
+					.collect(Collectors.toList());
+		}
 	}
 
 	private Path createTempKeyFile() throws IOException {
@@ -300,15 +314,15 @@ public class AccountManager {
 			throw new IllegalArgumentException("Password must not be null");
 		}
 		String hexAddress = address.getHexAddress();
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(hexAddress);
 		
 		if (files.isEmpty()) {
 			return false;
 		}
 
-		WalletUtils.loadCredentials(password, files.get(0).toString());
+		for (Path file : files) {
+			WalletUtils.loadCredentials(password, file.toString());
+		}
 		
 		for (Path file : files) {
 			Files.delete(file.normalize());
@@ -330,9 +344,7 @@ public class AccountManager {
 	@Deprecated
 	public boolean delete(Address address) throws Exception {
 		String hexAddress = address.getHexAddress();
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(hexAddress);
 		
 		if (files.isEmpty()) {
 			return false;
@@ -362,9 +374,7 @@ public class AccountManager {
 		if (newPassword == null) {
 			throw new IllegalArgumentException("New password must not be null");
 		}
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(address.getHexAddress()))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(address.getHexAddress());
 		
 		if (files.isEmpty()) {
 			return false;
@@ -372,11 +382,7 @@ public class AccountManager {
 		
 		Path existingFile = files.get(0).normalize();
 		ECKeyPair ecKeyPair = WalletUtils.loadCredentials(password, existingFile.toString()).getEcKeyPair();
-		Address updated = this.createKeyFile(newPassword, ecKeyPair);
-		Path newFile = this.dirPath.resolve(String.format("%s%s%s", keyfilePrefix, updated.getHexAddress(), keyfileExt)).normalize();
-		if (!existingFile.equals(newFile) && Files.exists(existingFile) && !Files.isSameFile(existingFile, newFile)) {
-			Files.deleteIfExists(existingFile);
-		}
+		this.writeKeyFile(newPassword, ecKeyPair, existingFile);
 		this.unlocked.remove(unlockedKey(address));
 		
 		return true;
@@ -495,9 +501,7 @@ public class AccountManager {
 				this.unlocked.remove(address);
 			}
 			
-			List<Path> files = Files.list(this.dirPath)
-					.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(address))
-					.collect(Collectors.toList());
+			List<Path> files = this.findKeyFiles(address);
 			
 			if (files.isEmpty()) {
 				throw new IllegalArgumentException("account not found");

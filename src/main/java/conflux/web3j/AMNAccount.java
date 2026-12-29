@@ -32,10 +32,11 @@ public class AMNAccount extends Account {
 
     public SendTransactionResult send(String signedTx) throws Exception {
         SendTransactionResult result = super.send(signedTx);
-        if (result.getRawError() == null
-                || result.getErrorType().equals(SendTransactionError.TxAlreadyExists)
-                || result.getErrorType().equals(SendTransactionError.InvalidNonceAlreadyUsed)) {
+        if (result.getRawError() == null) {
             this.nonce = this.nonce.add(BigInteger.ONE);
+        } else if (result.getErrorType().equals(SendTransactionError.TxAlreadyExists)
+                || result.getErrorType().equals(SendTransactionError.InvalidNonceAlreadyUsed)) {
+            this.nonce = this.getPoolNonce();
         }
         return result;
     }

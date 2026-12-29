@@ -55,8 +55,17 @@ public class Account {
 		if (ecKeyPair == null) {
 			throw new IllegalArgumentException("ECKeyPair must not be null");
 		}
+		if (cfx != null && address.getNetworkId() != cfx.getIntNetworkId()) {
+			throw new IllegalArgumentException(
+					String.format("Address networkId (%d) does not match Cfx networkId (%d)",
+							address.getNetworkId(), cfx.getIntNetworkId()));
+		}
 		AccountManager.validatePrivateKeyScalar(ecKeyPair.getPrivateKey());
-		String derivedHex = AddressType.User.normalize(Keys.getAddress(ecKeyPair));
+		ECKeyPair rebuilt = ECKeyPair.create(ecKeyPair.getPrivateKey());
+		if (ecKeyPair.getPublicKey() != null && !ecKeyPair.getPublicKey().equals(rebuilt.getPublicKey())) {
+			throw new IllegalArgumentException("ECKeyPair public key does not match private key");
+		}
+		String derivedHex = AddressType.User.normalize(Keys.getAddress(rebuilt));
 		if (!derivedHex.equalsIgnoreCase(address.getHexAddress())) {
 			throw new IllegalArgumentException(
 					String.format("Address (%s) does not match ECKeyPair address (%s)",
@@ -64,7 +73,7 @@ public class Account {
 		}
 		this.cfx = cfx;
 		this.address = address;
-		this.ecKeyPair = ecKeyPair;
+		this.ecKeyPair = rebuilt;
 	}
 	
 	public static Account unlock(Cfx cfx, AccountManager am, Address address, String password) throws Exception {
@@ -72,17 +81,23 @@ public class Account {
 	}
 	
 	public static Account unlock(Cfx cfx, AccountManager am, Address address, String password, Duration unlockTimeout) throws Exception {
+		if (am == null) {
+			throw new IllegalArgumentException("AccountManager must not be null");
+		}
+		if (address == null) {
+			throw new IllegalArgumentException("Address must not be null");
+		}
+		if (address.getNetworkId() != am.getNetworkId()) {
+			throw new IllegalArgumentException(
+					String.format("Address networkId (%d) does not match AccountManager networkId (%d)",
+							address.getNetworkId(), am.getNetworkId()));
+		}
 		if (cfx != null) {
 			int cfxNetId = cfx.getIntNetworkId();
 			if (am.getNetworkId() != cfxNetId) {
 				throw new IllegalArgumentException(
 						String.format("AccountManager networkId (%d) does not match Cfx networkId (%d)",
 								am.getNetworkId(), cfxNetId));
-			}
-			if (address != null && address.getNetworkId() != cfxNetId) {
-				throw new IllegalArgumentException(
-						String.format("Address networkId (%d) does not match Cfx networkId (%d)",
-								address.getNetworkId(), cfxNetId));
 			}
 		}
 		if (!am.unlock(address, password, unlockTimeout)) {

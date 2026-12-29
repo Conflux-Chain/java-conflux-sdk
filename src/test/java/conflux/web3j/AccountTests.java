@@ -187,6 +187,75 @@ public class AccountTests {
         assertEquals(BigInteger.valueOf(6), nonce2);
     }
 
+    @Test
+    public void testConstructorRejectsMismatchedPublicKeyAndNetworkMismatch() {
+        Cfx mainnetCfx = createStubCfx(Address.NETWORK_ID_MAINNET, new AtomicInteger(1000), null, null, null);
+        ECKeyPair kp1 = ECKeyPair.create(new BigInteger(DUMMY_KEY_1, 16));
+        ECKeyPair kp2 = ECKeyPair.create(new BigInteger(DUMMY_KEY_2, 16));
+        Address addr2Mainnet = Account.create(mainnetCfx, DUMMY_KEY_2).getAddress();
+        Address addr1Testnet = new Address(Account.create(mainnetCfx, DUMMY_KEY_1).getHexAddress(), Address.NETWORK_ID_TESTNET);
+
+        // Private key 1 paired with public key 2 must be rejected
+        ECKeyPair mismatchedPair = new ECKeyPair(kp1.getPrivateKey(), kp2.getPublicKey());
+        assertThrows(IllegalArgumentException.class, () -> new Account(mainnetCfx, addr2Mainnet, mismatchedPair));
+
+        // Testnet address with mainnet Cfx must be rejected
+        assertThrows(IllegalArgumentException.class, () -> new Account(mainnetCfx, addr1Testnet, kp1));
+    }
+
+    @Test
+    public void testOfflineUnlockRejectsAddressManagerNetworkMismatch(@TempDir Path tempDir) throws Exception {
+        AccountManager mainnetAm = new AccountManager(tempDir.toString(), Address.NETWORK_ID_MAINNET);
+        Address mainnetAddr = mainnetAm.create("pwd");
+        Address testnetAddr = new Address(mainnetAddr.getHexAddress(), Address.NETWORK_ID_TESTNET);
+
+        assertThrows(IllegalArgumentException.class, () -> Account.unlock(null, mainnetAm, testnetAddr, "pwd"));
+    }
+
+    @Test
+    public void testAmnAccountResyncsNonceOnDuplicateTx() throws Exception {
+        AtomicInteger poolNonce = new AtomicInteger(5);
+        AtomicInteger poolNonceCalls = new AtomicInteger(0);
+        Cfx cfx = (Cfx) Proxy.newProxyInstance(
+                Cfx.class.getClassLoader(),
+                new Class<?>[]{Cfx.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getIntNetworkId":
+                            return Address.NETWORK_ID_MAINNET;
+                        case "txpoolNextNonce":
+                            return new Request<BigInteger, BigIntResponse>(null, "txpool_nextNonce", BigIntResponse.class) {
+                                @Override
+                                public BigInteger sendAndGet() {
+                                    poolNonceCalls.incrementAndGet();
+                                    return BigInteger.valueOf(poolNonce.get());
+                                }
+                            };
+                        case "sendRawTransactionAndGet":
+                            return new SendTransactionResult(new org.web3j.protocol.core.Response.Error(-32000, "tx already exist"));
+                        default:
+                            throw new UnsupportedOperationException("Unexpected Cfx call: " + method.getName());
+                    }
+                }
+        );
+
+        ECKeyPair kp = ECKeyPair.create(new BigInteger(DUMMY_KEY_1, 16));
+        Address from = Account.create(cfx, DUMMY_KEY_1).getAddress();
+        AMNAccount amn = new AMNAccount(cfx, from, kp);
+        assertEquals(BigInteger.valueOf(5), amn.getNonce());
+
+        // Pool already advanced to 6; rebroadcasting returns TxAlreadyExists
+        poolNonce.set(6);
+        amn.send("0xdeadbeef");
+        assertEquals(BigInteger.valueOf(6), amn.getNonce());
+        assertEquals(2, poolNonceCalls.get());
+
+        // Rebroadcasting again when pool is still at 6 must NOT increment to 7
+        amn.send("0xdeadbeef");
+        assertEquals(BigInteger.valueOf(6), amn.getNonce());
+        assertEquals(3, poolNonceCalls.get());
+    }
+
     private static BigInteger extractLegacyNonce(String signedTxHex) {
         RlpList outer = (RlpList) RlpDecoder.decode(Numeric.hexStringToByteArray(signedTxHex)).getValues().get(0);
         RlpList innerTx = (RlpList) outer.getValues().get(0);
