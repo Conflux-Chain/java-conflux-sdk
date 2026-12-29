@@ -1,4 +1,5 @@
 package conflux.web3j.types;
+import java.util.ArrayList;
 import java.util.List;
 
 public class AccessListEntry {
@@ -20,5 +21,12 @@ public class AccessListEntry {
 
     public void setAddress(CfxAddress address) {
         this.address = address;
+    }
+
+    AccessListEntry copy() {
+        AccessListEntry copy = new AccessListEntry();
+        copy.address = this.address;
+        copy.storageKeys = this.storageKeys == null ? null : new ArrayList<>(this.storageKeys);
+        return copy;
     }
 }

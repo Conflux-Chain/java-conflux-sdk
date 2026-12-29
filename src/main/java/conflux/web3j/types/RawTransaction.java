@@ -105,8 +105,57 @@ public class RawTransaction {
 		}
 	}
 
-	private void validateForSign() {
+	/**
+	 * Checks that the type, the fee fields and the access list fit together. Fields that are
+	 * not set yet are allowed, so TransactionBuilder can check before it asks the node for
+	 * the missing ones.
+	 */
+	void validateTypeAndFees() {
 		this.validateType();
+
+		boolean is1559 = Objects.equals(this.type, RawTransaction.TYPE_1559);
+		boolean is2930 = Objects.equals(this.type, RawTransaction.TYPE_2930);
+		boolean hasEip1559Fee = this.maxFeePerGas != null || this.maxPriorityFeePerGas != null;
+		if (this.gasPrice != null && hasEip1559Fee) {
+			throw new IllegalArgumentException("gasPrice cannot be set together with maxFeePerGas or maxPriorityFeePerGas");
+		}
+		if (is1559 && this.gasPrice != null) {
+			throw new IllegalArgumentException("gasPrice is not valid for CIP-1559 (type 2) transactions");
+		}
+		if (!is1559 && hasEip1559Fee) {
+			throw new IllegalArgumentException("maxFeePerGas and maxPriorityFeePerGas are only valid for CIP-1559 (type 2) transactions");
+		}
+		if (this.maxPriorityFeePerGas != null && this.maxFeePerGas != null
+				&& this.maxPriorityFeePerGas.compareTo(this.maxFeePerGas) > 0) {
+			throw new IllegalArgumentException("maxPriorityFeePerGas cannot exceed maxFeePerGas");
+		}
+
+		if (this.accessList == null) {
+			return;
+		}
+		if (!is1559 && !is2930 && !this.accessList.isEmpty()) {
+			throw new IllegalArgumentException("accessList is not supported for legacy (type 0) transactions");
+		}
+		for (AccessListEntry entry : this.accessList) {
+			if (entry == null || entry.getAddress() == null) {
+				throw new IllegalArgumentException("accessList entry and its address must not be null");
+			}
+		}
+	}
+
+	private void validateForSign() {
+		this.validateTypeAndFees();
+
+		if (Objects.equals(this.type, RawTransaction.TYPE_1559)) {
+			if (this.maxFeePerGas == null) {
+				throw new IllegalArgumentException("maxFeePerGas must be set for CIP-1559 (type 2) transactions");
+			}
+			if (this.maxPriorityFeePerGas == null) {
+				throw new IllegalArgumentException("maxPriorityFeePerGas must be set for CIP-1559 (type 2) transactions");
+			}
+		} else if (this.gasPrice == null) {
+			throw new IllegalArgumentException("gasPrice must be set for legacy (type 0) and CIP-2930 (type 1) transactions");
+		}
 
 		if (this.chainId == null) {
 			throw new IllegalArgumentException("Transaction chainId must not be null");
@@ -117,28 +166,9 @@ public class RawTransaction {
 							this.to.getNetworkId(), this.chainId));
 		}
 
-		boolean hasEip1559Fee = this.maxFeePerGas != null || this.maxPriorityFeePerGas != null;
-		if (this.gasPrice != null && hasEip1559Fee) {
-			throw new IllegalArgumentException("gasPrice cannot be set together with maxFeePerGas or maxPriorityFeePerGas");
-		}
-
-		boolean is1559 = Objects.equals(this.type, RawTransaction.TYPE_1559);
-		boolean is2930 = Objects.equals(this.type, RawTransaction.TYPE_2930);
-		if (!is1559 && hasEip1559Fee) {
-			throw new IllegalArgumentException("maxFeePerGas and maxPriorityFeePerGas are only valid for CIP-1559 (type 2) transactions");
-		}
-		if (is1559 && this.maxPriorityFeePerGas != null && this.maxFeePerGas != null
-				&& this.maxPriorityFeePerGas.compareTo(this.maxFeePerGas) > 0) {
-			throw new IllegalArgumentException("maxPriorityFeePerGas cannot exceed maxFeePerGas");
-		}
-		if (!is1559 && !is2930 && this.accessList != null && !this.accessList.isEmpty()) {
-			throw new IllegalArgumentException("accessList is not supported for legacy (type 0) transactions");
-		}
-
 		if (this.accessList != null) {
 			for (AccessListEntry entry : this.accessList) {
-				if (entry != null && entry.getAddress() != null
-						&& !BigInteger.valueOf(entry.getAddress().getNetworkId()).equals(this.chainId)) {
+				if (!BigInteger.valueOf(entry.getAddress().getNetworkId()).equals(this.chainId)) {
 					throw new IllegalArgumentException(
 							String.format("AccessList address networkId (%d) does not match transaction chainId (%s)",
 									entry.getAddress().getNetworkId(), this.chainId));

@@ -49,6 +49,9 @@ public class TransactionBuilder {
 		return this;
 	}
 
+	/**
+	 * If no type is set, a transaction with a non-empty access list is built as CIP-2930 (type 1).
+	 */
 	public TransactionBuilder withAccessList(List<AccessListEntry> val) {
 		this.tx.setAccessList(val);
 		return this;
@@ -128,7 +131,10 @@ public class TransactionBuilder {
 	
 	public RawTransaction build(Cfx cfx) {
 		RawTransaction result = copyTransaction(this.tx);
-		validateFeeAndType(result);
+		if (result.getType() == null && result.getAccessList() != null && !result.getAccessList().isEmpty()) {
+			result.setType(RawTransaction.TYPE_2930);
+		}
+		result.validateTypeAndFees();
 
 		this.estimateLimit(cfx, result);
 		
@@ -188,30 +194,15 @@ public class TransactionBuilder {
 		copy.setChainId(source.getChainId());
 		copy.setData(source.getData());
 		if (source.getAccessList() != null) {
-			copy.setAccessList(new ArrayList<>(source.getAccessList()));
+			List<AccessListEntry> accessList = new ArrayList<>();
+			for (AccessListEntry entry : source.getAccessList()) {
+				accessList.add(entry == null ? null : entry.copy());
+			}
+			copy.setAccessList(accessList);
 		}
 		return copy;
 	}
 
-	private static void validateFeeAndType(RawTransaction tx) {
-		BigInteger type = tx.getType();
-		if (type != null
-				&& !Objects.equals(type, RawTransaction.TYPE_LEGACY)
-				&& !Objects.equals(type, RawTransaction.TYPE_2930)
-				&& !Objects.equals(type, RawTransaction.TYPE_1559)) {
-			throw new IllegalArgumentException("Unsupported transaction type: " + type);
-		}
-
-		boolean hasEip1559Fee = tx.getMaxFeePerGas() != null || tx.getMaxPriorityFeePerGas() != null;
-		if (tx.getGasPrice() != null && hasEip1559Fee) {
-			throw new IllegalArgumentException("gasPrice cannot be set together with maxFeePerGas or maxPriorityFeePerGas");
-		}
-		if (tx.getMaxPriorityFeePerGas() != null && tx.getMaxFeePerGas() != null
-				&& tx.getMaxPriorityFeePerGas().compareTo(tx.getMaxFeePerGas()) > 0) {
-			throw new IllegalArgumentException("maxPriorityFeePerGas cannot exceed maxFeePerGas");
-		}
-	}
-	
 	private void estimateLimit(Cfx cfx, RawTransaction target) {
 		if (target.getGas() != null && target.getStorageLimit() != null) {
 			return;

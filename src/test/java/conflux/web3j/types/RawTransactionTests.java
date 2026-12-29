@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigInteger;
 import java.util.Arrays;
 
@@ -220,5 +221,36 @@ public class RawTransactionTests {
         entry.setAddress(new CfxAddress("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029));
         legacyWithAccessList.setAccessList(Arrays.asList(entry));
         assertThrows(IllegalArgumentException.class, () -> legacyWithAccessList.sign(keyPair));
+    }
+
+    @Test
+    @DisplayName("Sign names the missing fee or access list address instead of failing with NullPointerException")
+    void signRejectsMissingFieldsTest() {
+        ECKeyPair keyPair = ECKeyPair.create(BigInteger.valueOf(12345));
+        Address to = new Address("0x19578cf3c71eab48cf810c78b5175d5c9e6ef441", 1029);
+
+        RawTransaction legacy = RawTransaction.transfer(BigInteger.ZERO, to, BigInteger.ONE, BigInteger.TEN);
+        assertSignError(legacy, keyPair, "gasPrice must be set");
+        legacy.setType(RawTransaction.TYPE_2930);
+        assertSignError(legacy, keyPair, "gasPrice must be set");
+
+        RawTransaction typed = RawTransaction.transfer(BigInteger.ZERO, to, BigInteger.ONE, BigInteger.TEN);
+        typed.setType(RawTransaction.TYPE_1559);
+        typed.setMaxFeePerGas(BigInteger.TEN);
+        assertSignError(typed, keyPair, "maxPriorityFeePerGas must be set");
+        typed.setMaxFeePerGas(null);
+        typed.setMaxPriorityFeePerGas(BigInteger.ONE);
+        assertSignError(typed, keyPair, "maxFeePerGas must be set");
+        typed.setMaxFeePerGas(BigInteger.TEN);
+
+        typed.setAccessList(Arrays.asList(new AccessListEntry()));
+        assertSignError(typed, keyPair, "accessList entry and its address must not be null");
+        typed.setAccessList(Arrays.asList((AccessListEntry) null));
+        assertSignError(typed, keyPair, "accessList entry and its address must not be null");
+    }
+
+    private static void assertSignError(RawTransaction tx, ECKeyPair keyPair, String message) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> tx.sign(keyPair));
+        assertTrue(e.getMessage().startsWith(message), e.getMessage());
     }
 }
