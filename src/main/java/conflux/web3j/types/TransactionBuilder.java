@@ -210,6 +210,9 @@ public class TransactionBuilder {
 		
 		Call call = new Call();
 		call.setFrom(this.from);
+		if (target.getAccessList() != null) {
+			call.setAccessList(target.getAccessList());
+		}
 		
 		Address to = target.getTo();
 		if (to != null) {

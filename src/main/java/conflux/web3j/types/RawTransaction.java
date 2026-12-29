@@ -213,7 +213,7 @@ public class RawTransaction {
 	}
 	
 	public RlpType toRlp() {
-		this.validateType();
+		this.validateTypeAndFees();
 		List<RlpType> values = new ArrayList<RlpType>();
 
 		values.add(RlpString.create(this.nonce));
