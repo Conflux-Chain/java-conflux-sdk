@@ -3,6 +3,7 @@ package conflux.web3j;
 import java.io.File;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,6 +12,9 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -425,9 +429,7 @@ public class AccountManager {
 	 */
 	public boolean unlock(Address address, String password, Duration... timeout) throws Exception {
 		String hexAddress = address.getHexAddress();
-		List<Path> files = Files.list(this.dirPath)
-				.filter(path -> this.parseAddressFromFilename(path.getFileName().toString()).equalsIgnoreCase(hexAddress))
-				.collect(Collectors.toList());
+		List<Path> files = this.findKeyFiles(hexAddress);
 		
 		if (files.isEmpty()) {
 			return false;
@@ -438,9 +440,9 @@ public class AccountManager {
 		UnlockedItem item;
 		
 		if (timeout != null && timeout.length > 0 && timeout[0] != null && timeout[0].compareTo(Duration.ZERO) > 0) {
-			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.of(timeout[0]));
+			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.of(timeout[0]), password);
 		} else {
-			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.empty());
+			item = new UnlockedItem(credentials.getEcKeyPair(), Optional.empty(), password);
 		}
 		
 		this.unlocked.put(unlockedKey(address), item);
@@ -504,8 +506,14 @@ public class AccountManager {
 			
 			return item.getEcKeyPair();
 		} else {
-			if (item != null && item.expired()) {
-				this.unlocked.remove(address);
+			if (item != null) {
+				if (item.expired()) {
+					this.unlocked.remove(address);
+				} else if (item.matchesPassword(password[0])) {
+					return item.getEcKeyPair();
+				} else {
+					throw new CipherException("Invalid password provided");
+				}
 			}
 			
 			List<Path> files = this.findKeyFiles(address);
@@ -544,11 +552,17 @@ public class AccountManager {
 }
 
 class UnlockedItem {
+	private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 	private ECKeyPair ecKeyPair;
 	private Optional<Instant> until;
+	private final byte[] passwordSalt;
+	private final byte[] passwordHash;
 	
-	public UnlockedItem(ECKeyPair ecKeyPair, Optional<Duration> timeout) {
+	public UnlockedItem(ECKeyPair ecKeyPair, Optional<Duration> timeout, String password) {
 		this.ecKeyPair = ecKeyPair;
+		this.passwordSalt = new byte[16];
+		SECURE_RANDOM.nextBytes(this.passwordSalt);
+		this.passwordHash = hashPassword(this.passwordSalt, password);
 		
 		if (!timeout.isPresent()) {
 			this.until = Optional.empty();
@@ -556,9 +570,24 @@ class UnlockedItem {
 			this.until = Optional.of(Instant.now().plusNanos(timeout.get().toNanos()));
 		}
 	}
+
+	private static byte[] hashPassword(byte[] salt, String password) {
+		try {
+			MessageDigest digest = MessageDigest.getInstance("SHA-256");
+			digest.update(salt);
+			digest.update((password == null ? "" : password).getBytes(StandardCharsets.UTF_8));
+			return digest.digest();
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 not available", e);
+		}
+	}
 	
 	public ECKeyPair getEcKeyPair() {
 		return ecKeyPair;
+	}
+
+	public boolean matchesPassword(String candidate) {
+		return MessageDigest.isEqual(this.passwordHash, hashPassword(this.passwordSalt, candidate));
 	}
 	
 	public boolean expired() {
